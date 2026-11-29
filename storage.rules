@@ -1,0 +1,30 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function userData() {
+      return firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data;
+    }
+    function deviceData() {
+      return firestore.get(/databases/(default)/documents/device_sessions/$(request.auth.uid)).data;
+    }
+    function isAdmin() {
+      return request.auth != null && userData().role in ['OWNER', 'ADMIN'];
+    }
+    function hasApprovedDevice(role) {
+      return request.auth != null
+        && userData().role == role
+        && userData().deviceId == request.auth.uid
+        && deviceData().uid == request.auth.uid
+        && deviceData().role == role
+        && deviceData().status == 'APPROVED';
+    }
+    match /expense-bills/{bunkId}/{fileName} {
+      allow read: if isAdmin() || hasApprovedDevice('MANAGER')
+        || (hasApprovedDevice('WORKER') && userData().bunkId == bunkId);
+      allow write: if (isAdmin() || hasApprovedDevice('MANAGER')
+        || (hasApprovedDevice('WORKER') && userData().bunkId == bunkId))
+        && request.resource.size < 10 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+    }
+  }
+}

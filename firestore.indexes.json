@@ -1,0 +1,9 @@
+{
+  "indexes": [
+    {"collectionGroup":"shifts","queryScope":"COLLECTION","fields":[{"fieldPath":"bunkId","order":"ASCENDING"},{"fieldPath":"status","order":"ASCENDING"},{"fieldPath":"createdAt","order":"DESCENDING"}]},
+    {"collectionGroup":"worker_profiles","queryScope":"COLLECTION","fields":[{"fieldPath":"bunkId","order":"ASCENDING"},{"fieldPath":"status","order":"ASCENDING"}]},
+    {"collectionGroup":"expenses","queryScope":"COLLECTION","fields":[{"fieldPath":"bunkId","order":"ASCENDING"},{"fieldPath":"date","order":"DESCENDING"}]},
+    {"collectionGroup":"notifications","queryScope":"COLLECTION","fields":[{"fieldPath":"recipientUid","order":"ASCENDING"},{"fieldPath":"createdAt","order":"DESCENDING"}]}
+  ],
+  "fieldOverrides":[]
+}

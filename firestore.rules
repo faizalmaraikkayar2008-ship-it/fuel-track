@@ -1,0 +1,107 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function userData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+    function deviceData() {
+      return get(/databases/$(database)/documents/device_sessions/$(request.auth.uid)).data;
+    }
+    function isAdmin() {
+      return signedIn() && userData().role in ['OWNER', 'ADMIN'];
+    }
+    function isManager() {
+      return signedIn()
+        && userData().role == 'MANAGER'
+        && userData().deviceId == request.auth.uid
+        && deviceData().status == 'APPROVED'
+        && deviceData().role == 'MANAGER'
+        && deviceData().uid == request.auth.uid;
+    }
+    function isWorker() {
+      return signedIn()
+        && userData().role == 'WORKER'
+        && userData().deviceId == request.auth.uid
+        && deviceData().status == 'APPROVED'
+        && deviceData().role == 'WORKER'
+        && deviceData().uid == request.auth.uid
+        && deviceData().workerId == userData().workerId;
+    }
+    function workerOwns(data) {
+      return isWorker()
+        && data.workerId == userData().workerId
+        && data.workerName == userData().workerName
+        && data.uid == request.auth.uid;
+    }
+    function workerSubmitsShift() {
+      return workerOwns(resource.data)
+        && workerOwns(request.resource.data)
+        && resource.data.status == 'In Progress'
+        && request.resource.data.status == 'Submitted'
+        && request.resource.data.approvalId is string
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['status', 'endTime', 'approvalId', 'updatedAt']);
+    }
+    function workerEntryCollection(name) {
+      return name in [
+        'pump_readings', 'tanker_entries', 'expenses', 'duty_payments',
+        'oil_sales', 'distilled_water_sales', 'cash_entries', 'shifts', 'shift_approvals'
+      ];
+    }
+
+    match /users/{uid} {
+      allow read: if (signedIn() && request.auth.uid == uid) || isAdmin();
+      allow create, update, delete: if false;
+    }
+    match /owner_profiles/{uid} {
+      allow read: if (signedIn() && request.auth.uid == uid) || isAdmin();
+      allow create, update, delete: if false;
+    }
+    match /device_sessions/{uid} {
+      allow read, write: if false;
+    }
+    match /worker_profiles/{workerId} {
+      allow read: if isAdmin() || isManager()
+        || (isWorker() && resource.data.workerId == userData().workerId);
+      allow create, update, delete: if isAdmin();
+    }
+    match /worker_invitations/{id} {
+      allow read, write: if false;
+    }
+    match /bunk_details/{bunkId} {
+      allow read: if isAdmin() || isManager() || isWorker();
+      allow create, update, delete: if isAdmin() || isManager();
+    }
+    match /company_lorries/{lorryId} {
+      allow read: if isAdmin() || isManager() || isWorker();
+      allow create, update, delete: if isAdmin() || isManager();
+    }
+    match /shifts/{shiftId} {
+      allow read: if isAdmin() || isManager() || workerOwns(resource.data);
+      allow create: if isAdmin() || isManager() || workerOwns(request.resource.data);
+      allow update: if isAdmin() || isManager() || workerSubmitsShift();
+      allow delete: if false;
+    }
+    match /{collection}/{document=**} {
+      allow read: if collection != 'users'
+        && collection != 'owner_profiles'
+        && collection != 'device_sessions'
+        && collection != 'worker_invitations'
+        && (isAdmin() || isManager() || workerOwns(resource.data));
+      allow create: if collection != 'users'
+        && collection != 'owner_profiles'
+        && collection != 'device_sessions'
+        && collection != 'worker_invitations'
+        && collection != 'worker_profiles'
+        && (isAdmin() || isManager()
+        || (workerEntryCollection(collection) && workerOwns(request.resource.data)));
+      allow update, delete: if collection != 'users'
+        && collection != 'owner_profiles'
+        && collection != 'device_sessions'
+        && collection != 'worker_invitations'
+        && collection != 'worker_profiles'
+        && (isAdmin() || isManager());
+    }
+  }
+}
