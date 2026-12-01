@@ -60,7 +60,7 @@ function SetupScreen() {
   return (
     <main className="setup-screen">
       <div className="setup-card">
-        <div className="brand-mark"><Fuel size={30} /></div>
+        <img className="brand-logo setup-logo" src="/logo.png" alt="FuelTrack" />
         <p className="eyebrow">FUELTRACK CONFIGURATION</p>
         <h1>Connect Firebase</h1>
         <p>Firebase credentials are missing. Add the six <code>VITE_FIREBASE_*</code> values to <code>.env.local</code>, then restart the app.</p>
@@ -84,9 +84,10 @@ function Landing({ onOwnerLogin, onWorker, error }: {
   return (
     <main className="landing">
       <header className="landing-head">
-        <div className="brand"><div className="brand-mark small"><Fuel size={22} /></div><strong>FuelTrack</strong></div>
+        <div className="brand"><img className="brand-logo landing-logo" src="/logo.png" alt="FuelTrack" /></div>
       </header>
       <section className="welcome">
+        <img className="brand-logo welcome-logo" src="/logo.png" alt="FuelTrack logo" />
         <p className="eyebrow">PETROL BUNK MANAGEMENT</p>
         <h1>Welcome to FuelTrack</h1>
         <p className="subtitle">Manage shifts, stock, sales and accounts in one place.</p>
@@ -148,7 +149,7 @@ function OwnerLogin({ onComplete, onBack }: { onComplete: () => void; onBack: ()
       <div id="recaptcha-container" />
       <button className="back" onClick={onBack}>← Back</button>
       <div className="auth-card">
-        <div className="brand-mark"><ShieldCheck /></div>
+        <img className="brand-logo auth-logo" src="/logo.png" alt="FuelTrack" />
         <p className="eyebrow">ADMIN ACCOUNT</p>
         <h1>Owner Login</h1>
         <p className="muted">Verify your registered owner mobile number.</p>
@@ -2255,6 +2256,7 @@ function WorkerPicker({ onSelect, onBack }: {
     <main className="auth-page">
       <button className="back" onClick={onBack}>← Back</button>
       <div className="auth-card worker-picker">
+        <img className="brand-logo auth-logo" src="/logo.png" alt="FuelTrack" />
         <p className="eyebrow">WORKER MODE</p>
         <h1>Select your profile</h1>
         <p className="muted">Choose your name to open the Worker Dashboard.</p>
@@ -2286,7 +2288,7 @@ function AppShell({ role, activeWorker, onExit, onLogout }: {
   return (
     <div className="app-shell">
       <header className="session-bar">
-        <div><strong>FuelTrack</strong><span>{role === 'WORKER' && activeWorker ? `${activeWorker.name} · ${activeWorker.workerId}` : role}</span></div>
+        <div className="header-brand"><img className="brand-logo header-logo" src="/logo.png" alt="FuelTrack" /><span>{role === 'WORKER' && activeWorker ? `${activeWorker.name} · ${activeWorker.workerId}` : role}</span></div>
         <div className="session-actions">
           <button className="secondary compact" onClick={onExit}>Exit</button>
           {role === 'ADMIN' && <button className="secondary compact" onClick={onLogout}>Logout</button>}

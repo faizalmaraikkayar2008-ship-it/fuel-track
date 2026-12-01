@@ -12,8 +12,13 @@ button { cursor: pointer; }
 .landing { min-height: 100vh; background: radial-gradient(circle at 80% 10%, #dfe9f5 0, transparent 30%), linear-gradient(145deg,#fff 0,#eef3f8 100%); }
 .landing-head { height: 76px; display:flex; align-items:center; padding:0 6vw; border-bottom:1px solid #e7ecf2; background:rgba(255,255,255,.82); }
 .brand { display:flex; align-items:center; gap:10px; color:#10233f; }
-.brand-mark { width:56px;height:56px;border-radius:18px;background:#10233f;color:#fff;display:grid;place-items:center;box-shadow:0 12px 30px rgba(16,35,63,.16); }
-.brand-mark.small { width:38px;height:38px;border-radius:12px; }
+.brand-logo { display:block; object-fit:contain; }
+.landing-logo { width:92px;height:68px; }
+.welcome-logo { width:160px;height:180px;margin:0 auto 24px; }
+.auth-logo { width:136px;height:154px;margin:0 auto 22px; }
+.setup-logo { width:136px;height:154px;margin-bottom:24px; }
+.header-brand { display:flex;align-items:center;gap:12px; }
+.header-logo { width:86px;height:62px; }
 .welcome { max-width:760px; margin:0 auto; padding:13vh 24px 120px; text-align:center; }
 .eyebrow { margin:0 0 8px; color:#66758a; font-size:.72rem; font-weight:800; letter-spacing:.14em; }
 .welcome h1, .auth-card h1, .page h1, .setup-card h1 { margin:0; color:#10233f; letter-spacing:-.04em; }
@@ -28,10 +33,9 @@ button { cursor: pointer; }
 .login-icon.navy { background:#10233f; }.login-icon.orange { background:#ed8a27; }
 .setup-screen,.auth-page { min-height:100vh; display:grid; place-items:center; background:#eef2f6; padding:24px; }
 .setup-card,.auth-card { width:min(480px,100%); background:#fff; border-radius:24px; padding:36px; box-shadow:0 20px 60px rgba(20,38,65,.12); }
-.setup-card .brand-mark { margin-bottom:24px; }
 .setup-card ol { color:#66758a; line-height:1.8; }
 .auth-page { position:relative; }.back { position:absolute; top:24px; left:24px; border:0;background:transparent;color:#10233f;font-weight:700; }
-.auth-card .brand-mark { margin-bottom:22px; }.auth-card .muted { color:#7a8798;margin-bottom:24px; }
+.auth-card .muted { color:#7a8798;margin-bottom:24px; }
 label { display:flex; flex-direction:column; gap:8px; color:#526176; font-size:.82rem; font-weight:700; margin:14px 0; }
 input,select { height:48px; border:1px solid #dfe5ec;border-radius:12px;background:#fff;padding:0 13px;color:#172033;outline:none; }
 input:focus,select:focus { border-color:#315d91; box-shadow:0 0 0 3px rgba(49,93,145,.1); }
@@ -84,6 +88,9 @@ input:focus,select:focus { border-color:#315d91; box-shadow:0 0 0 3px rgba(49,93
 .compact-total { margin:0;grid-template-columns:1fr auto; }.compact-total strong { grid-row:1/3; }
 .history-actions { display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:12px 0; }.history-account-collapsed { display:none; }
 @media (max-width: 780px) {
+  .welcome-logo { width:132px;height:148px;margin-bottom:18px; }
+  .auth-logo,.setup-logo { width:112px;height:128px; }
+  .header-logo { width:72px;height:56px; }
   .fuel-price-grid,.payment-grid,.pump-grid { grid-template-columns:1fr; }
   .welcome { padding-top:10vh; }.login-grid,.stats-grid,.record-list,.denomination-list { grid-template-columns:1fr; }
   .stats-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }.bottom-nav { height:76px; }.bottom-nav a { min-width:74px;height:58px; }.content { padding:20px 14px 100px; }
