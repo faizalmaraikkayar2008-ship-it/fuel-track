@@ -74,7 +74,16 @@ input:focus,select:focus { border-color:#315d91; box-shadow:0 0 0 3px rgba(49,93
 .save-cash { margin-top:14px; }
 .denomination-list { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px; }.denomination-list label { height:66px;margin:0;display:grid;grid-template-columns:70px 1fr 90px;align-items:center;background:#fff;border:1px solid #e4e8ed;border-radius:14px;padding:10px 14px; }.denomination-list input { height:42px;width:100%; }.denomination-list strong { text-align:right;color:#10233f; }
 .grand-total { margin-top:14px;background:#10233f;color:#fff;border-radius:18px;padding:20px;display:grid;grid-template-columns:1fr auto; }.grand-total strong { grid-row:1/3;grid-column:2;font-size:1.7rem; }.grand-total small { color:#f2b76b;margin-top:6px; }
+.fuel-price-grid,.payment-grid,.pump-grid { display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-top:16px; }
+.pump-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+.fuel-price-card,.pump-card { border:1px solid #e4e8ed;border-radius:18px;background:#fff;padding:18px;box-shadow:0 8px 28px rgba(28,45,73,.05); }
+.fuel-price-card h2,.pump-card h2 { margin:0 0 8px;color:#10233f;font-size:1.05rem; }
+.pump-calculations { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:12px 0; }
+.pump-calculations div { display:flex;flex-direction:column;background:#edf2f7;border-radius:12px;padding:10px; }
+.pump-calculations span { color:#7b8797;font-size:.72rem; }.pump-calculations strong { color:#10233f;margin-top:4px; }
+.compact-total { margin:0;grid-template-columns:1fr auto; }.compact-total strong { grid-row:1/3; }
 @media (max-width: 780px) {
+  .fuel-price-grid,.payment-grid,.pump-grid { grid-template-columns:1fr; }
   .welcome { padding-top:10vh; }.login-grid,.stats-grid,.record-list,.denomination-list { grid-template-columns:1fr; }
   .stats-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }.bottom-nav { height:76px; }.bottom-nav a { min-width:74px;height:58px; }.content { padding:20px 14px 100px; }
   .setup-card,.auth-card { padding:26px 20px; }.field-grid,.calculation,.approval-details { grid-template-columns:1fr; }.approval-actions { grid-template-columns:1fr; }.approval-actions > div { flex-wrap:wrap; }.approval-actions button { flex:1; }

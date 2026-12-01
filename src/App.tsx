@@ -3,7 +3,7 @@ import type { FormEvent } from 'react'
 import { BrowserRouter, NavLink, Route, Routes } from 'react-router-dom'
 import {
   Activity, Bell, Calculator, ChevronRight, Droplets, Fuel, Gauge, LayoutDashboard,
-  Pencil, Printer, Settings, ShieldCheck, Trash2, Truck, UserRound, Users, WalletCards, Wrench
+  Pencil, Printer, ShieldCheck, Trash2, Truck, UserRound, Users, WalletCards, Wrench
 } from 'lucide-react'
 import { collection, deleteDoc, doc, serverTimestamp, writeBatch } from 'firebase/firestore'
 import { auth, db, firebaseConfigured } from './lib/firebase'
@@ -19,32 +19,20 @@ const fuelTypes: FuelType[] = ['Petrol', 'Diesel', 'Power Petrol']
 const pumpNames = [
   'Petrol Pump 1', 'Petrol Pump 2', 'Petrol Pump 3', 'Petrol Pump 4',
   'Diesel Pump 1', 'Diesel Pump 2', 'Diesel Pump 3', 'Diesel Pump 4',
-  'Power Petrol 1', 'Power Petrol 2',
+  'Power Petrol Pump 1', 'Power Petrol Pump 2',
 ]
 
 const ownerNav = [
-  ['Dashboard', '/', LayoutDashboard], ['Workers', '/workers', Users], ['Bunk', '/bunk', Fuel],
-  ['Fuel Price', '/fuel-price', Droplets], ['Pumps', '/pumps', Gauge], ['Approvals', '/approvals', ShieldCheck],
-  ['Tanker Lorries', '/lorries', Truck],
-  ['Expenses', '/expenses', WalletCards], ['Duty Payments', '/duty', Wrench], ['Reports', '/reports', Activity],
-  ['Notifications', '/notifications', Bell], ['Settings', '/settings', Settings],
+  ['Dashboard', '/', LayoutDashboard], ['Workers', '/workers', Users], ['Bunk Details', '/bunk', Fuel],
+  ['Fuel Price', '/fuel-price', Droplets], ['Approvals', '/approvals', ShieldCheck],
+  ['Tanker', '/lorries', Truck],
 ] as const
 
 const workerNav = [
   ['Home', '/', LayoutDashboard], ['Pump Reading', '/pump-reading', Gauge], ['Tanker', '/tanker', Truck],
   ['Expenses', '/expenses', WalletCards], ['Duty Payment', '/duty', Wrench], ['Oil Sales', '/oil-sales', Droplets],
-  ['Water Sales', '/water-sales', Droplets], ['Cash', '/cash', Calculator], ['Shift Summary', '/shift-summary', Activity],
-] as const
-
-const activityCollections = [
-  ['Pump Reading', 'pump_readings'],
-  ['Tanker', 'tanker_entries'],
-  ['Expenses', 'expenses'],
-  ['Duty Payment', 'duty_payments'],
-  ['Oil Sales', 'oil_sales'],
-  ['Water Sales', 'distilled_water_sales'],
-  ['Cash', 'cash_entries'],
-  ['Shift Summary', 'shifts'],
+  ['Distilled Water Sales', '/water-sales', Droplets], ['Cash Count', '/cash', Calculator],
+  ['Payment', '/payment', WalletCards], ['Shift History', '/shift-summary', Activity],
 ] as const
 
 function errorMessage(error: unknown) {
@@ -196,7 +184,6 @@ function WorkersManagement() {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
-  const fields = ['Worker Name', 'Mobile Number', 'Worker ID', 'Status']
 
   const refresh = useCallback(async () => {
     setWorkers(await listRecords('worker_profiles'))
@@ -231,18 +218,33 @@ function WorkersManagement() {
     setError('')
     setSuccess('')
     try {
+      const workerName = values['Worker Name'].trim()
+      const mobileNumber = values['Mobile Number'].trim()
+      if (!workerName) throw new Error('Worker Name is required')
+      if (!mobileNumber) throw new Error('Mobile Number is required')
+      const duplicate = workers.find((worker) => {
+        if (editing && worker.id === editing.id) return false
+        const existingMobile = String(worker['Mobile Number'] ?? worker.mobile ?? worker.phoneNumber ?? '').trim()
+        return existingMobile === mobileNumber
+      })
+      if (duplicate) throw new Error('A worker with this mobile number already exists')
+      const generatedId = `W${Date.now().toString().slice(-8)}`
+      const workerId = values['Worker ID'].trim() || generatedId
       const record: Record<string, unknown> = {
-        'Worker Name': values['Worker Name'].trim(),
-        'Mobile Number': values['Mobile Number'].trim(),
-        'Worker ID': values['Worker ID'].trim(),
-        Status: values.Status
+        'Worker Name': workerName,
+        'Mobile Number': mobileNumber,
+        'Worker ID': workerId,
+        workerId,
+        workerName,
+        mobile: mobileNumber,
+        Status: values.Status || 'Active',
+        status: values.Status || 'Active',
+        ...(auth?.currentUser ? { ownerUid: auth.currentUser.uid } : {})
       }
       if (editing) {
         if ('name' in editing) record.name = record['Worker Name']
-        if ('workerName' in editing) record.workerName = record['Worker Name']
         if ('mobile' in editing) record.mobile = record['Mobile Number']
         if ('phoneNumber' in editing) record.phoneNumber = record['Mobile Number']
-        if ('workerId' in editing) record.workerId = record['Worker ID']
         if ('status' in editing) record.status = record.Status
         await updateRecord('worker_profiles', editing.id, record)
       } else {
@@ -260,16 +262,16 @@ function WorkersManagement() {
     }
   }
 
-  const remove = async (worker: FirestoreRecord) => {
+  const toggleStatus = async (worker: FirestoreRecord) => {
     const name = String(worker['Worker Name'] ?? worker.workerName ?? worker.name ?? 'this worker')
-    if (!window.confirm(`Delete ${name}? This cannot be undone.`)) return
+    const currentStatus = String(worker.Status ?? worker.status ?? 'Active')
+    const nextStatus = currentStatus === 'Active' ? 'Inactive' : 'Active'
     setError('')
     setSuccess('')
     try {
-      if (!db) throw new Error('Firebase is not configured')
-      await deleteDoc(doc(db, 'worker_profiles', worker.id))
+      await updateRecord('worker_profiles', worker.id, { Status: nextStatus, status: nextStatus })
       await refresh()
-      setSuccess(`${name} deleted.`)
+      setSuccess(`${name} is now ${nextStatus}.`)
     } catch (e: unknown) {
       setError(errorMessage(e))
     }
@@ -289,9 +291,14 @@ function WorkersManagement() {
       {error && <div className="error">{error}</div>}
       {success && <div className="success">{success}</div>}
       {open && <form className="form-card" onSubmit={(event) => { void save(event) }}>
-        {fields.map((field) => <label key={field}>{field}
-          <input required value={values[field] ?? ''} onChange={(event) => setValues({ ...values, [field]: event.target.value })} />
-        </label>)}
+        <label>Worker Name<input required value={values['Worker Name'] ?? ''} onChange={(event) => setValues({ ...values, 'Worker Name': event.target.value })} /></label>
+        <label>Mobile Number<input required inputMode="tel" value={values['Mobile Number'] ?? ''} onChange={(event) => setValues({ ...values, 'Mobile Number': event.target.value })} /></label>
+        <label>Worker ID <span className="muted">(Optional)</span><input value={values['Worker ID'] ?? ''} placeholder="Generated automatically if blank" onChange={(event) => setValues({ ...values, 'Worker ID': event.target.value })} /></label>
+        <label>Status <span className="muted">(Optional)</span>
+          <select value={values.Status ?? 'Active'} onChange={(event) => setValues({ ...values, Status: event.target.value })}>
+            <option>Active</option><option>Inactive</option>
+          </select>
+        </label>
         <div className="form-actions"><button type="button" className="secondary" onClick={() => setOpen(false)}>Cancel</button>
           <button className="primary compact" disabled={saving}>{saving ? 'Saving…' : editing ? 'Update Worker' : 'Save Worker'}</button>
         </div>
@@ -303,8 +310,10 @@ function WorkersManagement() {
           <div><small>Mobile Number</small><strong>{String(worker['Mobile Number'] ?? worker.mobile ?? worker.phoneNumber ?? '—')}</strong></div>
           <div><small>Worker ID</small><strong>{String(worker['Worker ID'] ?? worker.workerId ?? worker.id)}</strong></div>
           <div><small>Status</small><strong>{String(worker.Status ?? worker.status ?? '—')}</strong></div>
-          <div className="record-actions"><button type="button" className="secondary compact" onClick={() => beginEdit(worker)}><Pencil size={16} /> Edit</button>
-            <button type="button" className="secondary compact danger-action" onClick={() => { void remove(worker) }}><Trash2 size={16} /> Delete</button></div>
+          <div className="record-actions"><button type="button" className="secondary compact" onClick={() => beginEdit(worker)}><Pencil size={16} /> Edit / View</button>
+            <button type="button" className="secondary compact" onClick={() => { void toggleStatus(worker) }}>
+              {String(worker.Status ?? worker.status ?? 'Active') === 'Active' ? 'Deactivate' : 'Activate'}
+            </button></div>
         </article>)}</div>}
     </section>
   )
@@ -470,18 +479,15 @@ function GenericModule({ title, collectionName, fields, role, activeWorker }: {
       } else if (collectionName === 'duty_payments') {
         recordValues.Amount = Number(values.Amount)
       } else if (collectionName === 'oil_sales') {
-        recordValues['Quantity Sold'] = Number(values['Quantity Sold'])
-        recordValues['Price Per Litre'] = Number(values['Price Per Litre'])
-        recordValues['Total Amount'] = Number(values['Quantity Sold']) * Number(values['Price Per Litre'])
+        recordValues['Number of Bottles Sold'] = Number(values['Number of Bottles Sold'])
+        recordValues['Price per Bottle'] = Number(values['Price per Bottle'])
+        recordValues['Quantity Sold'] = recordValues['Number of Bottles Sold']
+        recordValues['Price Per Litre'] = recordValues['Price per Bottle']
+        recordValues['Total Amount'] = Number(values['Number of Bottles Sold']) * Number(values['Price per Bottle'])
       } else if (collectionName === 'distilled_water_sales') {
-        recordValues['Number of Cases'] = Number(values['Number of Cases'])
-        recordValues['Number of Bottles'] = Number(values['Number of Bottles'])
-        recordValues['Bottles Per Case'] = Number(values['Bottles Per Case'])
         recordValues['Bottle Price'] = Number(values['Bottle Price'])
-        recordValues['Total Amount'] = (
-          Number(values['Number of Cases']) * Number(values['Bottles Per Case']) +
-          Number(values['Number of Bottles'])
-        ) * Number(values['Bottle Price'])
+        recordValues['Number of Bottles Sold'] = Number(values['Number of Bottles Sold'])
+        recordValues['Total Amount'] = Number(values['Number of Bottles Sold']) * Number(values['Bottle Price'])
       }
       await createRecord(collectionName, {
         ...recordValues,
@@ -533,17 +539,16 @@ function GenericModule({ title, collectionName, fields, role, activeWorker }: {
                       (collectionName === 'expenses' && field === 'Date') ||
                       (collectionName === 'fuel_prices' && field === 'Effective Date')
                         ? 'date'
-                        : ['Amount', 'Quantity Sold', 'Price Per Litre', 'Number of Cases', 'Number of Bottles', 'Bottles Per Case', 'Bottle Price'].includes(field) ? 'number' : 'text'
+                        :                         ['Amount', 'Quantity Sold', 'Price Per Litre', 'Number of Bottles Sold', 'Price per Bottle', 'Bottle Price'].includes(field) ? 'number' : 'text'
                     }
-                    min={field === 'Quantity Sold' ? '0.001' : field === 'Bottles Per Case' ? '1' : ['Amount', 'Price Per Litre', 'Bottle Price', 'Number of Cases', 'Number of Bottles'].includes(field) ? '0' : undefined}
-                    max={field === 'Bottles Per Case' ? '100' : undefined}
-                    step={['Amount', 'Price Per Litre', 'Bottle Price'].includes(field) ? '0.01' : field === 'Quantity Sold' ? '0.001' : ['Number of Cases', 'Number of Bottles', 'Bottles Per Case'].includes(field) ? '1' : undefined}
+                    min={['Amount', 'Price Per Litre', 'Price per Bottle', 'Bottle Price'].includes(field) ? '0' : field === 'Number of Bottles Sold' ? '1' : undefined}
+                    step={['Amount', 'Price Per Litre', 'Price per Bottle', 'Bottle Price'].includes(field) ? '0.01' : field === 'Number of Bottles Sold' ? '1' : undefined}
                     value={values[field] || ''}
                     onChange={(e) => setValues({ ...values, [field]: e.target.value })}
                   />}
         </label>)}
-        {collectionName === 'oil_sales' && <div className="calculation"><div><span>Total Amount</span><strong>₹{(Number(values['Quantity Sold'] || 0) * Number(values['Price Per Litre'] || 0)).toFixed(2)}</strong></div></div>}
-        {collectionName === 'distilled_water_sales' && <div className="calculation"><div><span>Total Amount</span><strong>₹{((Number(values['Number of Cases'] || 0) * Number(values['Bottles Per Case'] || 0) + Number(values['Number of Bottles'] || 0)) * Number(values['Bottle Price'] || 0)).toFixed(2)}</strong></div></div>}
+        {collectionName === 'oil_sales' && <div className="calculation"><div><span>Total Amount</span><strong>₹{(Number(values['Number of Bottles Sold'] || 0) * Number(values['Price per Bottle'] || 0)).toFixed(2)}</strong></div></div>}
+        {collectionName === 'distilled_water_sales' && <div className="calculation"><div><span>Total Amount</span><strong>₹{(Number(values['Number of Bottles Sold'] || 0) * Number(values['Bottle Price'] || 0)).toFixed(2)}</strong></div></div>}
         {error && <div className="error">{error}</div>}
         <div className="form-actions"><button type="button" className="secondary" onClick={() => setOpen(false)}>Cancel</button><button className="primary">Save</button></div>
       </form>}
@@ -557,6 +562,160 @@ function GenericModule({ title, collectionName, fields, role, activeWorker }: {
           {collectionName === 'distilled_water_sales' && <div><small>Total Amount</small><strong>₹{String(record['Total Amount'] ?? '0')}</strong></div>}
           {Boolean(record.workerName) && <div><small>Worker</small><strong>{String(record.workerName)} · {String(record.workerId ?? '—')}</strong></div>}
         </article>)}</div>}
+    </section>
+  )
+}
+
+function BunkDetails() {
+  const [existing, setExisting] = useState<FirestoreRecord | null>(null)
+  const [values, setValues] = useState({ bunkName: '', address: '', gstNumber: '', licenseNumber: '', contactNumber: '' })
+  const [editing, setEditing] = useState(true)
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const [success, setSuccess] = useState('')
+
+  useEffect(() => {
+    let active = true
+    void listRecords('bunk_details').then((records) => {
+      if (!active) return
+      const bunk = records[0] ?? null
+      setExisting(bunk)
+      if (bunk) {
+        setValues({
+          bunkName: String(bunk['Bunk Name'] ?? bunk.bunkName ?? ''),
+          address: String(bunk.Address ?? bunk.address ?? ''),
+          gstNumber: String(bunk['GST Number'] ?? bunk.gstNumber ?? ''),
+          licenseNumber: String(bunk['License Number'] ?? bunk.licenseNumber ?? ''),
+          contactNumber: String(bunk['Contact Number'] ?? bunk.contactNumber ?? '')
+        })
+        setEditing(false)
+      }
+    }).catch((e: unknown) => {
+      if (active) setError(errorMessage(e))
+    }).finally(() => {
+      if (active) setLoading(false)
+    })
+    return () => { active = false }
+  }, [])
+
+  const save = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!values.bunkName.trim() || !values.address.trim() || !values.contactNumber.trim()) {
+      setError('Bunk Name, Address and Contact Number are required')
+      return
+    }
+    setSaving(true)
+    setError('')
+    setSuccess('')
+    try {
+      const data = {
+        'Bunk Name': values.bunkName.trim(),
+        Address: values.address.trim(),
+        'GST Number': values.gstNumber.trim(),
+        'License Number': values.licenseNumber.trim(),
+        'Contact Number': values.contactNumber.trim(),
+        bunkName: values.bunkName.trim(),
+        address: values.address.trim(),
+        gstNumber: values.gstNumber.trim(),
+        licenseNumber: values.licenseNumber.trim(),
+        contactNumber: values.contactNumber.trim(),
+        ...(auth?.currentUser ? { ownerUid: auth.currentUser.uid } : {})
+      }
+      if (existing) await updateRecord('bunk_details', existing.id, data)
+      else {
+        const created = await createRecord('bunk_details', data)
+        setExisting({ id: created.id, ...data })
+      }
+      setEditing(false)
+      setSuccess('Bunk details saved.')
+    } catch (e: unknown) {
+      setError(errorMessage(e))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <section className="page">
+      <div className="page-head"><div><p className="eyebrow">OWNER DASHBOARD</p><h1>Bunk Details</h1></div>
+        {existing && !editing && <button className="secondary compact" onClick={() => setEditing(true)}><Pencil size={16} /> Edit Details</button>}
+      </div>
+      {error && <div className="error">{error}</div>}
+      {success && <div className="success">{success}</div>}
+      {loading ? <div className="empty compact-empty"><div className="spinner" />Loading bunk details…</div> :
+        <form className="form-card" onSubmit={save}>
+          <label>Bunk Name<input required disabled={!editing} value={values.bunkName} onChange={(e) => setValues({ ...values, bunkName: e.target.value })} /></label>
+          <label>Address<input required disabled={!editing} value={values.address} onChange={(e) => setValues({ ...values, address: e.target.value })} /></label>
+          <label>GST Number<input disabled={!editing} value={values.gstNumber} onChange={(e) => setValues({ ...values, gstNumber: e.target.value })} /></label>
+          <label>License Number<input disabled={!editing} value={values.licenseNumber} onChange={(e) => setValues({ ...values, licenseNumber: e.target.value })} /></label>
+          <label>Contact Number<input required inputMode="tel" disabled={!editing} value={values.contactNumber} onChange={(e) => setValues({ ...values, contactNumber: e.target.value })} /></label>
+          {editing && <div className="form-actions"><button className="primary compact" disabled={saving}>{saving ? 'Saving…' : 'Save Changes'}</button></div>}
+        </form>}
+    </section>
+  )
+}
+
+function FuelPriceManagement() {
+  const { prices, error: loadError } = useFuelPrices()
+  const [values, setValues] = useState<Record<FuelType, string>>({ Petrol: '', Diesel: '', 'Power Petrol': '' })
+  const [saving, setSaving] = useState<FuelType | null>(null)
+  const [error, setError] = useState('')
+  const [success, setSuccess] = useState('')
+
+  useEffect(() => {
+    setValues({
+      Petrol: prices.Petrol !== undefined ? String(prices.Petrol) : '',
+      Diesel: prices.Diesel !== undefined ? String(prices.Diesel) : '',
+      'Power Petrol': prices['Power Petrol'] !== undefined ? String(prices['Power Petrol']) : ''
+    })
+  }, [prices])
+
+  const savePrice = async (fuelType: FuelType) => {
+    const price = Number(values[fuelType])
+    if (!Number.isFinite(price) || price < 0) {
+      setError(`Enter a valid ${fuelType} price`)
+      return
+    }
+    setSaving(fuelType)
+    setError('')
+    setSuccess('')
+    try {
+      await createRecord('fuel_prices', {
+        'Fuel Type': fuelType,
+        fuelType,
+        Price: price,
+        price,
+        effectiveDate: serverTimestamp(),
+        timestamp: serverTimestamp(),
+        status: 'active',
+        ...(auth?.currentUser ? { ownerUid: auth.currentUser.uid } : {})
+      })
+      setSuccess(`${fuelType} price updated to ₹${price.toFixed(2)}.`)
+    } catch (e: unknown) {
+      setError(errorMessage(e))
+    } finally {
+      setSaving(null)
+    }
+  }
+
+  return (
+    <section className="page">
+      <div className="page-head"><div><p className="eyebrow">OWNER DASHBOARD</p><h1>Fuel Price</h1></div></div>
+      {loadError && <div className="error">{loadError}</div>}
+      {error && <div className="error">{error}</div>}
+      {success && <div className="success">{success}</div>}
+      <div className="fuel-price-grid">
+        {fuelTypes.map((fuelType) => <article className="fuel-price-card" key={fuelType}>
+          <h2>{fuelType} Price</h2>
+          <label>{fuelType} Price per Litre
+            <input type="number" min="0" step="0.01" value={values[fuelType]} onChange={(e) => setValues({ ...values, [fuelType]: e.target.value })} />
+          </label>
+          <button className="primary" disabled={saving !== null} onClick={() => { void savePrice(fuelType) }}>
+            {saving === fuelType ? 'Updating…' : `Update ${fuelType} Price`}
+          </button>
+        </article>)}
+      </div>
     </section>
   )
 }
@@ -935,7 +1094,8 @@ function ShiftSummary({ activeWorker }: { activeWorker: ActiveWorker | null }) {
       ['tankerEntries', 'tanker_entries'],
       ['expenses', 'expenses'],
       ['dutyPayments', 'duty_payments'],
-      ['cashEntries', 'cash_entries']
+      ['cashEntries', 'cash_entries'],
+      ['paymentRecords', 'worker_payments']
     ] as const
     const entries = await Promise.all(collections.map(async ([key, collectionName]) => {
       const rows = await listRecords(collectionName, workerFilter)
@@ -974,7 +1134,7 @@ function ShiftSummary({ activeWorker }: { activeWorker: ActiveWorker | null }) {
     let active = true
     let refreshTimer: ReturnType<typeof setTimeout> | null = null
     const unsubscribe = (['shifts', 'shift_approvals', 'pump_readings', 'oil_sales', 'distilled_water_sales',
-      'tanker_entries', 'expenses', 'duty_payments', 'cash_entries'] as const).map((collectionName) =>
+      'tanker_entries', 'expenses', 'duty_payments', 'cash_entries', 'worker_payments'] as const).map((collectionName) =>
       subscribeRecords(collectionName, () => {
         if (refreshTimer) clearTimeout(refreshTimer)
         refreshTimer = setTimeout(() => {
@@ -999,6 +1159,8 @@ function ShiftSummary({ activeWorker }: { activeWorker: ActiveWorker | null }) {
     try {
       if (!db) throw new Error('Firebase is not configured')
       const approvalRef = doc(collection(db, 'shift_approvals'))
+      const workerFilter = workerRecordFilter(activeWorker)
+      const paymentRecords = workerFilter ? await listRecords('worker_payments', workerFilter) : []
       const batch = writeBatch(db)
       const submittedAt = serverTimestamp()
       batch.set(approvalRef, {
@@ -1016,6 +1178,7 @@ function ShiftSummary({ activeWorker }: { activeWorker: ActiveWorker | null }) {
         expenses: report.expenses,
         dutyPayments: report.dutyPayments,
         cashEntries: report.cashEntries,
+        paymentRecords,
         totals: report.totals,
         pumpSalesTotal: report.totals.pumpSales,
         oilSalesTotal: report.totals.oilSales,
@@ -1204,7 +1367,6 @@ function OwnerApprovals() {
 }
 
 function Dashboard({ role, activeWorker }: { role: Role; activeWorker: ActiveWorker | null }) {
-  const [activity, setActivity] = useState<Array<FirestoreRecord & { activity: string }>>([])
   const [error, setError] = useState('')
   const [activeShift, setActiveShift] = useState<FirestoreRecord | null>(null)
   const [approvalRecords, setApprovalRecords] = useState<FirestoreRecord[]>([])
@@ -1220,7 +1382,6 @@ function Dashboard({ role, activeWorker }: { role: Role; activeWorker: ActiveWor
   const cards = isWorker
     ? [['Shift Status', activeShift ? 'In Progress' : 'Not Started'], ['Today’s Sales', '₹0'], ['Pending Corrections', '0'], ['Notifications', '0']]
     : [
-      ['Total Workers', '0'], ['Petrol Pumps', '0'], ['Diesel Pumps', '0'], ['Power Petrol Pumps', '0'],
       ['Today’s Sales', `₹${todaysApproved.reduce((sum, record) => sum + recordNumber(
         typeof record.totals === 'object' && record.totals !== null ? record.totals as Record<string, unknown> : record,
         'totalSales'
@@ -1270,26 +1431,6 @@ function Dashboard({ role, activeWorker }: { role: Role; activeWorker: ActiveWor
     return () => { active = false; unsubscribe?.() }
   }, [isWorker])
 
-  useEffect(() => {
-    if (isWorker) return
-    let active = true
-    const loadActivity = async () => {
-      setError('')
-      try {
-        const lists: Array<Array<FirestoreRecord & { activity: string }>> = await Promise.all(activityCollections.map(async ([name, collectionName]) =>
-          (await listRecords(collectionName)).map((record) => ({ ...record, activity: name }))
-        ))
-        if (active) {
-          setActivity(lists.flat().sort((a, b) => timestampValue(b.createdAt) - timestampValue(a.createdAt)).slice(0, 10))
-        }
-      } catch (e: unknown) {
-        if (active) setError(errorMessage(e))
-      }
-    }
-    void loadActivity()
-    return () => { active = false }
-  }, [isWorker])
-
   const startShift = async () => {
     if (!activeWorker) {
       setError('The worker profile is not available')
@@ -1303,6 +1444,8 @@ function Dashboard({ role, activeWorker }: { role: Role; activeWorker: ActiveWor
         workerId: activeWorker.workerId,
         startTime: serverTimestamp(),
         status: 'In Progress',
+        fuelPriceSnapshot: { ...prices },
+        shiftPriceSnapshot: { ...prices },
         ...activeWorkerIdentity(role, activeWorker)
       })
       setActiveShift({
@@ -1343,36 +1486,44 @@ function Dashboard({ role, activeWorker }: { role: Role; activeWorker: ActiveWor
             {!priceError && fuelTypes.every((fuelType) => prices[fuelType] === undefined) && <div className="empty compact-empty">No fuel prices configured</div>}
           </div>
         </>
-        : <div className="panel"><h2>Recent Shift Activity</h2>
+        : <>
           {error && <div className="error">{error}</div>}
-          {activity.length === 0 ? <div className="empty compact-empty">No submitted shifts</div> :
-            <div className="record-list">{activity.map((record) => <article className="record" key={`${record.activity}-${record.id}`}>
-              <div><small>Module</small><strong>{record.activity}</strong></div>
-              <div><small>Worker</small><strong>{String(record.workerName ?? '—')}</strong></div>
-              <div><small>Worker ID</small><strong>{String(record.workerId ?? '—')}</strong></div>
-              <div><small>Status</small><strong>{String(record.status ?? '—')}</strong></div>
-            </article>)}</div>}
-        </div>}
+          <div className="panel"><h2>Worker Management</h2>
+            <p className="muted">View workers, edit worker details, and activate or deactivate accounts.</p>
+            <NavLink className="primary shift-summary-link" to="/workers">Open Worker Management</NavLink>
+          </div>
+        </>}
     </section>
   )
 }
 
 function PumpReading({ role, activeWorker }: { role: Role; activeWorker: ActiveWorker | null }) {
-  const [pump, setPump] = useState('')
-  const [opening, setOpening] = useState(0)
-  const [closing, setClosing] = useState(0)
-  const [deduct, setDeduct] = useState(false)
+  type PumpValue = { opening: number; closing: number; deduct: boolean }
+  const [pumpValues, setPumpValues] = useState<Record<string, PumpValue>>(Object.fromEntries(pumpNames.map((name) => [name, { opening: 0, closing: 0, deduct: false }])))
+  const [assignedPumps, setAssignedPumps] = useState<string[]>([])
   const [saving, setSaving] = useState(false)
   const [readings, setReadings] = useState<FirestoreRecord[]>([])
   const [loadingReadings, setLoadingReadings] = useState(true)
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
   const { prices, error: priceError } = useFuelPrices()
-  const fuelType = pumpFuelType(pump)
-  const price = fuelType && prices[fuelType] !== undefined ? String(prices[fuelType]) : ''
-  const numericPrice = Number(price)
-  const net = litres(opening, closing, deduct ? 5 : 0)
-  const amount = rupees(net * numericPrice)
+
+  useEffect(() => {
+    if (role !== 'WORKER' || !activeWorker) return
+    let active = true
+    void listRecords('worker_profiles').then((profiles) => {
+      if (!active) return
+      const profile = profiles.find((item) =>
+        String(item.workerId ?? item['Worker ID'] ?? item.id) === activeWorker.workerId
+        || String(item.workerName ?? item['Worker Name'] ?? item.name) === activeWorker.name
+      )
+      const assignments = profile?.assignedPumps ?? profile?.['Assigned Pumps']
+      if (Array.isArray(assignments)) setAssignedPumps(assignments.map(String))
+    }).catch((e: unknown) => {
+      if (active) setError(errorMessage(e))
+    })
+    return () => { active = false }
+  }, [role, activeWorker])
 
   const fetchReadings = useCallback(async () => {
     const workerFilter = role === 'WORKER' ? workerRecordFilter(activeWorker) : undefined
@@ -1393,36 +1544,42 @@ function PumpReading({ role, activeWorker }: { role: Role; activeWorker: ActiveW
     return () => { active = false }
   }, [fetchReadings])
 
-  const save = async (e: FormEvent) => {
-    e.preventDefault()
+  const savePump = async (pump: string) => {
+    const value = pumpValues[pump]
+    const fuelType = pumpFuelType(pump)
+    const numericPrice = fuelType ? prices[fuelType] ?? -1 : -1
+    const net = litres(value.opening, value.closing, value.deduct ? 5 : 0)
+    const amount = rupees(net * numericPrice)
     setError('')
     setSuccess('')
     setSaving(true)
     try {
-      if (!pump || !fuelType) throw new Error('Select a pump')
-      if (!price.trim() || !Number.isFinite(numericPrice) || numericPrice < 0) throw new Error('Enter a valid fuel price')
+      if (!fuelType) throw new Error('Invalid pump configuration')
+      if (!Number.isFinite(numericPrice) || numericPrice < 0) throw new Error('Set the fuel price before saving this reading')
+      if (value.closing < value.opening) throw new Error('Closing reading cannot be less than opening reading')
       await createRecord('pump_readings', {
         pump,
         pumpName: pump,
         fuelType,
-        openingReading: opening,
-        closingReading: closing,
+        openingReading: value.opening,
+        closingReading: value.closing,
+        totalLitres: rupees(value.closing - value.opening),
         fuelPrice: numericPrice,
-        deductionApplied: deduct,
+        deductionLitres: value.deduct ? 5 : 0,
+        deductionApplied: value.deduct,
         netLitres: net,
         totalAmount: amount,
+        priceSnapshot: { ...prices },
+        shiftPriceSnapshot: { ...prices },
         timestamp: serverTimestamp(),
         status: 'active',
         ...activeWorkerIdentity(role, activeWorker),
         workerName: activeWorker?.name ?? '',
         workerId: activeWorker?.workerId ?? ''
       })
-      setPump('')
-      setOpening(0)
-      setClosing(0)
-      setDeduct(false)
+      setPumpValues((previous) => ({ ...previous, [pump]: { opening: 0, closing: 0, deduct: false } }))
       setReadings(await fetchReadings())
-      setSuccess('Saved successfully!')
+      setSuccess(`${pump} reading saved successfully!`)
     } catch (e: unknown) {
       setError(errorMessage(e))
     } finally {
@@ -1433,23 +1590,39 @@ function PumpReading({ role, activeWorker }: { role: Role; activeWorker: ActiveW
   return (
     <section className="page">
       <div className="page-head"><div><p className="eyebrow">PUMP READING</p><h1>Enter Reading</h1></div></div>
-      <form className="form-card" onSubmit={save}>
-        <label>Pump
-          <select required value={pump} onChange={(e) => setPump(e.target.value)}>
-            <option value="">Select a pump</option>
-            {pumpNames.map((pumpName) => <option key={pumpName} value={pumpName}>{pumpName}</option>)}
-          </select>
-        </label>
-        {fuelType && <div className="muted">Fuel Type: <strong>{fuelType}</strong></div>}
-        <div className="field-grid"><label>Opening Reading<input type="number" min="0" step="0.001" value={opening} onChange={(e) => setOpening(Number(e.target.value))} /></label><label>Closing Reading<input type="number" min="0" step="0.001" value={closing} onChange={(e) => setClosing(Number(e.target.value))} /></label></div>
-        <label className="check"><input type="checkbox" checked={deduct} onChange={(e) => setDeduct(e.target.checked)} /> Apply 5 litre deduction</label>
-        <label>Fuel Price Per Litre<input type="number" min="0" step="0.01" value={price} readOnly placeholder="Set in Fuel Prices" /></label>
-        <div className="calculation"><div><span>Net Litres</span><strong>{net.toFixed(3)} L</strong></div><div><span>Total Amount</span><strong>₹{amount.toFixed(2)}</strong></div></div>
-        {priceError && <div className="error">{priceError}</div>}
-        {error && <div className="error">{error}</div>}
-        {success && <div className="success">{success}</div>}
-        <button className="primary" disabled={saving || !pump || closing < opening || !price.trim() || !Number.isFinite(numericPrice)}>{saving ? 'Saving…' : 'Save Pump Reading'}</button>
-      </form>
+      {priceError && <div className="error">{priceError}</div>}
+      {error && <div className="error">{error}</div>}
+      {success && <div className="success">{success}</div>}
+      <div className="pump-grid">
+        {pumpNames.filter((pump) => assignedPumps.length === 0 || assignedPumps.includes(pump)).map((pump) => {
+          const fuelType = pumpFuelType(pump)
+          const value = pumpValues[pump]
+          const numericPrice = fuelType ? prices[fuelType] ?? 0 : 0
+          const totalLitres = Math.max(0, value.closing - value.opening)
+          const net = litres(value.opening, value.closing, value.deduct ? 5 : 0)
+          const amount = rupees(net * numericPrice)
+          return (
+            <article className="pump-card" key={pump}>
+              <h2>{pump}</h2>
+              <div className="field-grid">
+                <label>Opening Reading<input type="number" min="0" step="0.001" value={value.opening} onChange={(e) => setPumpValues({ ...pumpValues, [pump]: { ...value, opening: Number(e.target.value) } })} /></label>
+                <label>Closing Reading<input type="number" min="0" step="0.001" value={value.closing} onChange={(e) => setPumpValues({ ...pumpValues, [pump]: { ...value, closing: Number(e.target.value) } })} /></label>
+              </div>
+              <label className="check"><input type="checkbox" checked={value.deduct} onChange={(e) => setPumpValues({ ...pumpValues, [pump]: { ...value, deduct: e.target.checked } })} /> Apply 5 litre deduction</label>
+              <div className="pump-calculations">
+                <div><span>Total Litres</span><strong>{totalLitres.toFixed(3)} L</strong></div>
+                <div><span>Deduction Litres</span><strong>{value.deduct ? '5.000 L' : '0.000 L'}</strong></div>
+                <div><span>Net Litres</span><strong>{net.toFixed(3)} L</strong></div>
+                <div><span>Fuel Price</span><strong>₹{numericPrice.toFixed(2)}</strong></div>
+                <div><span>Total Amount</span><strong>₹{amount.toFixed(2)}</strong></div>
+              </div>
+              <button className="primary" disabled={saving || value.closing < value.opening || numericPrice <= 0} onClick={() => { void savePump(pump) }}>
+                {saving ? 'Saving…' : `Save ${pump}`}
+              </button>
+            </article>
+          )
+        })}
+      </div>
       <section className="panel">
         <h2>Today's Pump Readings</h2>
         {loadingReadings ? <div className="empty compact-empty"><div className="spinner" />Loading readings…</div> :
@@ -1603,6 +1776,66 @@ function TankerEntry({ role, activeWorker }: { role: Role; activeWorker: ActiveW
   )
 }
 
+function WorkerPayment({ activeWorker }: { activeWorker: ActiveWorker | null }) {
+  const [nightPaytm, setNightPaytm] = useState(0)
+  const [dutyPaytm, setDutyPaytm] = useState(0)
+  const [todayPaytm, setTodayPaytm] = useState(0)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const [success, setSuccess] = useState('')
+  const normalPaytm = Math.max(0, nightPaytm - dutyPaytm)
+  const totalPaytm = normalPaytm + todayPaytm
+  const date = localDateInputValue()
+
+  const save = async () => {
+    if (!activeWorker) {
+      setError('The approved worker profile is unavailable')
+      return
+    }
+    setSaving(true)
+    setError('')
+    setSuccess('')
+    try {
+      if (!db) throw new Error('Firebase is not configured')
+      const existing = await listRecords('worker_payments', workerRecordFilter(activeWorker))
+      const duplicate = existing.find((record) => String(record.date ?? record.Date ?? '') === date)
+      const data = {
+        nightPaytm,
+        dutyPaytm,
+        normalPaytm,
+        todayPaytm,
+        totalPaytm,
+        date,
+        status: 'active',
+        ...activeWorkerIdentity('WORKER', activeWorker)
+      }
+      if (duplicate) await updateRecord('worker_payments', duplicate.id, data)
+      else await createRecord('worker_payments', data)
+      setSuccess('Payment details saved successfully.')
+    } catch (e: unknown) {
+      setError(errorMessage(e))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <section className="page">
+      <div className="page-head"><div><p className="eyebrow">WORKER PAYMENT</p><h1>Paytm Details</h1></div></div>
+      {error && <div className="error">{error}</div>}
+      {success && <div className="success">{success}</div>}
+      <div className="payment-grid">
+        <article className="fuel-price-card"><h2>Night Paytm</h2><label>Night Paytm Amount<input type="number" min="0" step="0.01" value={nightPaytm} onChange={(e) => setNightPaytm(Math.max(0, Number(e.target.value)))} /></label></article>
+        <article className="fuel-price-card"><h2>Duty Paytm</h2><label>Duty Paytm Amount<input type="number" min="0" step="0.01" value={dutyPaytm} onChange={(e) => setDutyPaytm(Math.max(0, Number(e.target.value)))} /></label></article>
+        <article className="fuel-price-card"><h2>Normal Paytm</h2><div className="grand-total compact-total"><span>Night - Duty</span><strong>₹{normalPaytm.toFixed(2)}</strong></div></article>
+        <article className="fuel-price-card"><h2>Today's Paytm</h2><label>Today's Paytm Amount<input type="number" min="0" step="0.01" value={todayPaytm} onChange={(e) => setTodayPaytm(Math.max(0, Number(e.target.value)))} /></label></article>
+        <article className="fuel-price-card"><h2>Total Paytm</h2><div className="grand-total compact-total"><span>Normal + Today's</span><strong>₹{totalPaytm.toFixed(2)}</strong></div></article>
+      </div>
+      <button className="primary save-cash" disabled={saving || !activeWorker} onClick={() => { void save() }}>{saving ? 'Saving…' : 'Save Payment Details'}</button>
+    </section>
+  )
+}
+
 function Cash({ role, activeWorker }: { role: Role; activeWorker: ActiveWorker | null }) {
   const denominations = [500, 200, 100, 50, 20, 10, 5, 2, 1]
   const [quantities, setQuantities] = useState<Record<number, number>>(Object.fromEntries(denominations.map((v) => [v, 0])))
@@ -1751,20 +1984,21 @@ function AppShell({ role, activeWorker, onExit, onLogout }: {
           <Route path="/" element={<Dashboard role={role} activeWorker={activeWorker} />} />
           <Route path="/workers" element={<WorkersManagement />} />
           <Route path="/lorries" element={<LorryManagement />} />
-          <Route path="/bunk" element={<GenericModule title="Bunk Details" collectionName="bunk_details" fields={['Bunk Name', 'Address', 'License Number', 'GST Number', 'Contact Number']} role={role} activeWorker={activeWorker} />} />
-          <Route path="/fuel-price" element={<GenericModule title="Fuel Prices" collectionName="fuel_prices" fields={['Fuel Type', 'Price', 'Effective Date']} role={role} activeWorker={activeWorker} />} />
+          <Route path="/bunk" element={<BunkDetails />} />
+          <Route path="/fuel-price" element={<FuelPriceManagement />} />
           <Route path="/pumps" element={<GenericModule title="Pumps" collectionName="pumps" fields={['Pump Name', 'Fuel Type', 'Status']} role={role} activeWorker={activeWorker} />} />
           <Route path="/approvals" element={<OwnerApprovals />} />
-          <Route path="/expenses" element={<GenericModule title="Expenses" collectionName="expenses" fields={['Category', 'Amount', 'Description', 'Date']} role={role} activeWorker={activeWorker} />} />
+          <Route path="/expenses" element={<GenericModule title="Expenses" collectionName="expenses" fields={['Category', 'Amount', 'Description']} role={role} activeWorker={activeWorker} />} />
           <Route path="/duty" element={<GenericModule title="Duty Payments" collectionName="duty_payments" fields={['Person Name', 'Work Description', 'Amount', 'Payment Method']} role={role} activeWorker={activeWorker} />} />
           <Route path="/reports" element={<GenericModule title="Reports" collectionName="audit_logs" fields={['Report Type', 'Date From', 'Date To']} role={role} activeWorker={activeWorker} />} />
           <Route path="/notifications" element={<GenericModule title="Notifications" collectionName="notifications" fields={['Title', 'Message', 'Read Status']} role={role} activeWorker={activeWorker} />} />
           <Route path="/settings" element={<GenericModule title="Settings" collectionName="settings" fields={['Setting', 'Value']} role={role} activeWorker={activeWorker} />} />
           <Route path="/tanker" element={<TankerEntry role={role} activeWorker={activeWorker} />} />
-          <Route path="/oil-sales" element={<GenericModule title="Oil Sales" collectionName="oil_sales" fields={['Oil Name', 'Brand', 'Quantity Sold', 'Price Per Litre']} role={role} activeWorker={activeWorker} />} />
-          <Route path="/water-sales" element={<GenericModule title="Distilled Water Sales" collectionName="distilled_water_sales" fields={['Product Name', 'Number of Cases', 'Number of Bottles', 'Bottles Per Case', 'Bottle Price']} role={role} activeWorker={activeWorker} />} />
+          <Route path="/oil-sales" element={<GenericModule title="Oil Sales" collectionName="oil_sales" fields={['Oil Name', 'Brand', 'Number of Bottles Sold', 'Price per Bottle']} role={role} activeWorker={activeWorker} />} />
+          <Route path="/water-sales" element={<GenericModule title="Distilled Water Sales" collectionName="distilled_water_sales" fields={['Product Name', 'Number of Bottles Sold', 'Bottle Price']} role={role} activeWorker={activeWorker} />} />
           <Route path="/pump-reading" element={<PumpReading role={role} activeWorker={activeWorker} />} />
           <Route path="/cash" element={<Cash role={role} activeWorker={activeWorker} />} />
+          <Route path="/payment" element={<WorkerPayment activeWorker={activeWorker} />} />
           <Route path="/shift-summary" element={<ShiftSummary activeWorker={activeWorker} />} />
         </Routes>
       </main>
