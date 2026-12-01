@@ -43,13 +43,19 @@ service cloud.firestore {
         && request.resource.data.diff(resource.data).affectedKeys()
           .hasOnly(['status', 'endTime', 'approvalId', 'updatedAt']);
     }
-    function workerEntryCollection(name) {
-      return name in [
-        'pump_readings', 'tanker_entries', 'expenses', 'duty_payments',
-        'oil_sales', 'distilled_water_sales', 'cash_entries', 'worker_payments', 'shifts', 'shift_approvals'
-      ];
+    function workerLinksToActiveShift(data) {
+      return workerOwns(data)
+        && data.shiftId is string
+        && exists(/databases/$(database)/documents/shifts/$(data.shiftId))
+        && get(/databases/$(database)/documents/shifts/$(data.shiftId)).data.status == 'In Progress'
+        && get(/databases/$(database)/documents/shifts/$(data.shiftId)).data.workerId == userData().workerId
+        && get(/databases/$(database)/documents/shifts/$(data.shiftId)).data.uid == request.auth.uid;
     }
-
+    function workerUpdatesActiveShiftEntry() {
+      return workerLinksToActiveShift(resource.data)
+        && workerLinksToActiveShift(request.resource.data)
+        && request.resource.data.shiftId == resource.data.shiftId;
+    }
     match /users/{uid} {
       allow read: if (signedIn() && request.auth.uid == uid) || isAdmin();
       allow create, update, delete: if false;
@@ -95,8 +101,22 @@ service cloud.firestore {
         && collection != 'worker_invitations'
         && collection != 'worker_profiles'
         && (isAdmin() || isManager()
-        || (workerEntryCollection(collection) && workerOwns(request.resource.data)));
-      allow update, delete: if collection != 'users'
+        || (collection == 'shifts' && workerOwns(request.resource.data))
+        || (collection in [
+          'pump_readings', 'tanker_entries', 'expenses', 'duty_payments',
+          'oil_sales', 'distilled_water_sales', 'cash_entries', 'worker_payments', 'shift_approvals'
+        ] && workerLinksToActiveShift(request.resource.data)));
+      allow update: if collection != 'users'
+        && collection != 'owner_profiles'
+        && collection != 'device_sessions'
+        && collection != 'worker_invitations'
+        && collection != 'worker_profiles'
+        && (isAdmin() || isManager()
+        || (collection in [
+          'pump_readings', 'tanker_entries', 'expenses', 'duty_payments',
+          'oil_sales', 'distilled_water_sales', 'cash_entries', 'worker_payments'
+        ] && workerUpdatesActiveShiftEntry()));
+      allow delete: if collection != 'users'
         && collection != 'owner_profiles'
         && collection != 'device_sessions'
         && collection != 'worker_invitations'
