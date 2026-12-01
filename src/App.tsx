@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
-import { BrowserRouter, NavLink, Route, Routes } from 'react-router-dom'
+import { BrowserRouter, NavLink, Route, Routes, useLocation } from 'react-router-dom'
 import {
   Activity, Bell, Calculator, ChevronRight, Droplets, Eye, EyeOff, Fuel, Gauge, LayoutDashboard,
-  Pencil, Printer, ShieldCheck, Trash2, Truck, UserRound, Users, WalletCards, Wrench
+  Menu as MenuIcon, Pencil, Printer, ShieldCheck, Trash2, Truck, UserRound, Users, WalletCards, Wrench, X
 } from 'lucide-react'
 import { signInWithEmailAndPassword } from 'firebase/auth'
 import { collection, deleteDoc, doc, getDoc, getDocs, query, serverTimestamp, where, writeBatch } from 'firebase/firestore'
@@ -37,17 +37,15 @@ const workerNav = [
   ['Paytm', '/paytm', WalletCards], ['Shift History', '/shift-summary', Activity],
 ] as const
 
-const shortNavLabels: Record<string, string> = {
-  'Pump Reading': 'Pumps',
-  'Duty Payment': 'Duty',
-  'Oil Sales': 'Oil',
-  'Distilled Water Sales': 'Water',
-  'Cash Count': 'Cash',
-  'Shift History': 'History',
-  'Bunk Details': 'Bunk',
-  'Fuel Price': 'Fuel',
-  'Approvals': 'Approvals'
-}
+const ownerBottomNav = [
+  ['Dashboard', '/', LayoutDashboard], ['Workers', '/workers', Users], ['Fuel Price', '/fuel-price', Droplets],
+  ['Bunk', '/bunk', Fuel], ['Tanker', '/lorries', Truck],
+] as const
+
+const workerBottomNav = [
+  ['Home', '/', LayoutDashboard], ['Pumps', '/pump-reading', Gauge], ['Expenses', '/expenses', WalletCards],
+  ['Paytm', '/paytm', WalletCards],
+] as const
 
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : 'Something went wrong. Please try again.'
@@ -2440,13 +2438,39 @@ function AppShell({ role, activeWorker, onExit, onLogout, sessionError }: {
   sessionError: string
 }) {
   const nav = role === 'WORKER' ? workerNav : ownerNav
+  const bottomNav = role === 'WORKER' ? workerBottomNav : ownerBottomNav
+  const location = useLocation()
+  const [drawerOpen, setDrawerOpen] = useState(false)
+  const pageTitle = nav.find(([, path]) => path === location.pathname)?.[0]
+    ?? (location.pathname === '/payment' ? 'Paytm' : role === 'WORKER' ? 'Home' : 'Dashboard')
+  const sessionLabel = role === 'WORKER' && activeWorker
+    ? `${activeWorker.name} · ${activeWorker.workerId}`
+    : 'Owner'
+
+  useEffect(() => {
+    if (!drawerOpen) return
+    const previousOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => {
+      document.body.style.overflow = previousOverflow
+    }
+  }, [drawerOpen])
+
   return (
-    <div className="app-shell">
+    <div className={role === 'WORKER' ? 'app-shell app-shell-worker' : 'app-shell app-shell-owner'}>
       <header className="session-bar">
-        <div className="header-brand"><img className="brand-logo header-logo" src="/logo.png" alt="FuelTrack" /><span>{role === 'WORKER' && activeWorker ? `${activeWorker.name} · ${activeWorker.workerId}` : role}</span></div>
+        <button type="button" className="mobile-menu-button" aria-label="Open navigation menu"
+          aria-expanded={drawerOpen} aria-controls="mobile-navigation-drawer" onClick={() => setDrawerOpen(true)}>
+          <MenuIcon />
+        </button>
+        <div className="header-brand">
+          <img className="brand-logo header-logo" src="/logo.png" alt="FuelTrack" />
+          <span className="header-page-title">{pageTitle}</span>
+        </div>
         <div className="session-actions">
-          <button className="secondary compact" onClick={onExit}>Exit</button>
-          {role === 'ADMIN' && <button className="secondary compact" onClick={onLogout}>Logout</button>}
+          <span className="session-user-badge" title={sessionLabel}>{sessionLabel}</span>
+          <button className="secondary compact header-exit-button" onClick={onExit}>Exit</button>
+          {role === 'ADMIN' && <button className="secondary compact header-logout-button" onClick={onLogout}>Logout</button>}
         </div>
       </header>
       <aside className="left-sidebar">
@@ -2455,12 +2479,31 @@ function AppShell({ role, activeWorker, onExit, onLogout, sessionError }: {
             <NavLink key={path} to={path} end={path === '/'} title={label}
               className={({ isActive }) => isActive ? 'sidebar-link active' : 'sidebar-link'}>
               <Icon />
-              <span className="sidebar-full-label">{label}</span>
-              <span className="sidebar-short-label">{shortNavLabels[label] ?? label}</span>
+              <span>{label}</span>
             </NavLink>
           )}
         </nav>
       </aside>
+      {drawerOpen && <div className="mobile-drawer-backdrop" onClick={() => setDrawerOpen(false)}>
+        <aside id="mobile-navigation-drawer" className="mobile-navigation-drawer" aria-label="Navigation drawer"
+          onClick={(event) => event.stopPropagation()}>
+          <div className="mobile-drawer-header">
+            <img className="brand-logo drawer-logo" src="/logo.png" alt="FuelTrack" />
+            <span>{role === 'WORKER' ? 'Worker menu' : 'Owner menu'}</span>
+            <button type="button" className="icon-button" aria-label="Close navigation menu" onClick={() => setDrawerOpen(false)}>
+              <X />
+            </button>
+          </div>
+          <nav className="drawer-nav" aria-label="All modules">
+            {nav.map(([label, path, Icon]) =>
+              <NavLink key={path} to={path} end={path === '/'} onClick={() => setDrawerOpen(false)}
+                className={({ isActive }) => isActive ? 'drawer-link active' : 'drawer-link'}>
+                <Icon /><span>{label}</span>
+              </NavLink>
+            )}
+          </nav>
+        </aside>
+      </div>}
       <main className="content">
         {sessionError && <div className="error">{sessionError}</div>}
         <Routes>
@@ -2486,6 +2529,18 @@ function AppShell({ role, activeWorker, onExit, onLogout, sessionError }: {
           <Route path="/shift-summary" element={<ShiftSummary role={role} activeWorker={activeWorker} />} />
         </Routes>
       </main>
+      <nav className="bottom-tab-bar" aria-label="Quick navigation">
+        {bottomNav.map(([label, path, Icon]) =>
+          <NavLink key={path} to={path} end={path === '/'} onClick={() => setDrawerOpen(false)}
+            className={({ isActive }) => isActive ? 'bottom-tab active' : 'bottom-tab'}>
+            <Icon /><span>{label}</span>
+          </NavLink>
+        )}
+        {role === 'WORKER' && <button type="button" className={drawerOpen ? 'bottom-tab active' : 'bottom-tab'}
+          onClick={() => setDrawerOpen(true)} aria-label="More navigation options">
+          <MenuIcon /><span>More</span>
+        </button>}
+      </nav>
     </div>
   )
 }
