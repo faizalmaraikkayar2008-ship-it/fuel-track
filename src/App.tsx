@@ -955,10 +955,13 @@ function createShiftReport(records: {
   const paytmCollection = rupees(paymentRecords.reduce((sum, record) => sum + recordNumber(record, 'totalPaytm', 'Total Paytm'), 0))
   const cashCollection = rupees(totalSales - paytmCollection)
   const cashDutyPayments = records.dutyPayments
-    .filter((record) => !/paytm|upi|gpay|google pay/i.test(String(record['Payment Method'] ?? record.paymentMethod ?? '')))
+    .filter((record) => /\bcash\b/i.test(String(record['Payment Method'] ?? record.paymentMethod ?? '')))
     .reduce((sum, record) => sum + recordAmount(record), 0)
   const expectedCash = rupees(cashCollection - expenses - cashDutyPayments)
-  const expectedPaytm = paytmCollection
+  const expectedPaytm = rupees(paymentRecords.reduce((sum, record) => {
+    const normalPaytm = rupees(recordNumber(record, 'nightPaytm') - recordNumber(record, 'dutyPaytm'))
+    return sum + rupees(normalPaytm + recordNumber(record, 'todayPaytm'))
+  }, 0))
   const latestCash = sortedCash[0]
   return {
     ...records,
@@ -1137,7 +1140,8 @@ async function exportShiftPdf(report: ShiftReportSnapshot, details: {
   write('Final Reconciliation', true)
   write(`Cash Collection: INR ${report.totals.cashCollection.toFixed(2)} | Paytm Collection: INR ${report.totals.paytmCollection.toFixed(2)} | Total Collection: INR ${report.totals.totalCollection.toFixed(2)}`)
   write(`Expected Cash: INR ${report.totals.expectedCash.toFixed(2)} | Cash Counted: INR ${report.totals.cashCounted.toFixed(2)}`)
-  write(`Expected Paytm: INR ${report.totals.expectedPaytm.toFixed(2)} | Final Shift Total: INR ${report.totals.finalShiftTotal.toFixed(2)}`, true)
+  write(`Expected Paytm: INR ${report.totals.expectedPaytm.toFixed(2)} | Recorded Paytm: INR ${report.totals.paytmCollection.toFixed(2)}`)
+  write(`Final Shift Total: INR ${report.totals.finalShiftTotal.toFixed(2)}`, true)
   pdf.save(`FuelTrack-shift-${details.shiftId}.pdf`)
 }
 
@@ -1154,6 +1158,9 @@ function ShiftReportReceipt({ report, workerName, workerId, shiftId, shiftDate, 
   const totalDeductions = rupees(report.totals.expenses + report.totals.dutyPayments)
   const cashReconciliationResult = cashReconciliation(report.totals.cashCounted, report.totals.expectedCash)
   const paytmDifference = rupees(report.totals.paytmCollection - report.totals.expectedPaytm)
+  const paytmReconciliationLabel = paytmDifference === 0
+    ? 'Exact Match'
+    : `${paytmDifference > 0 ? 'Recorded excess' : 'Recorded shortage'} · ₹${Math.abs(paytmDifference).toFixed(2)}`
   const cashDifferenceLabel = `${cashReconciliationResult.status === 'MATCHED'
     ? 'Exact Match'
     : cashReconciliationResult.status === 'SHORTAGE' ? 'Shortage' : 'Excess'} · ₹${Math.abs(cashReconciliationResult.difference).toFixed(2)}`
@@ -1237,7 +1244,7 @@ function ShiftReportReceipt({ report, workerName, workerId, shiftId, shiftDate, 
         <div><span>Actual Cash Counted</span><strong>₹{report.totals.cashCounted.toFixed(2)}</strong></div>
         <div><span>Cash Reconciliation</span><strong>{cashDifferenceLabel}</strong></div>
         <div><span>Expected Paytm</span><strong>₹{report.totals.expectedPaytm.toFixed(2)}</strong></div>
-        <div><span>Paytm Reconciliation</span><strong>₹{paytmDifference === 0 ? 'Exact Match' : `Difference · ₹${Math.abs(paytmDifference).toFixed(2)}`}</strong></div>
+        <div><span>Paytm Reconciliation</span><strong>{paytmReconciliationLabel}</strong></div>
         <div><span>Final Shift Total</span><strong>₹{report.totals.finalShiftTotal.toFixed(2)}</strong></div>
       </section>
     </section>
