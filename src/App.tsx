@@ -25,16 +25,28 @@ const pumpNames = [
 
 const ownerNav = [
   ['Dashboard', '/', LayoutDashboard], ['Workers', '/workers', Users], ['Bunk Details', '/bunk', Fuel],
-  ['Fuel Price', '/fuel-price', Droplets], ['Approvals', '/approvals', ShieldCheck],
-  ['Tanker', '/lorries', Truck],
+  ['Fuel Price', '/fuel-price', Droplets], ['Tanker', '/lorries', Truck],
+  ['Approvals', '/approvals', ShieldCheck],
 ] as const
 
 const workerNav = [
   ['Home', '/', LayoutDashboard], ['Pump Reading', '/pump-reading', Gauge], ['Tanker', '/tanker', Truck],
   ['Expenses', '/expenses', WalletCards], ['Duty Payment', '/duty', Wrench], ['Oil Sales', '/oil-sales', Droplets],
   ['Distilled Water Sales', '/water-sales', Droplets], ['Cash Count', '/cash', Calculator],
-  ['Payment', '/payment', WalletCards], ['Shift History', '/shift-summary', Activity],
+  ['Paytm', '/paytm', WalletCards], ['Shift History', '/shift-summary', Activity],
 ] as const
+
+const shortNavLabels: Record<string, string> = {
+  'Pump Reading': 'Pumps',
+  'Duty Payment': 'Duty',
+  'Oil Sales': 'Oil',
+  'Distilled Water Sales': 'Water',
+  'Cash Count': 'Cash',
+  'Shift History': 'History',
+  'Bunk Details': 'Bunk',
+  'Fuel Price': 'Fuel',
+  'Approvals': 'Approvals'
+}
 
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : 'Something went wrong. Please try again.'
@@ -924,8 +936,11 @@ type ShiftReportSnapshot = {
     cashCollection: number
     paytmCollection: number
     totalCollection: number
+    netCollectable: number
     expectedCash: number
     expectedPaytm: number
+    totalAccounted: number
+    reconciliationDifference: number
     finalShiftTotal: number
   }
 }
@@ -952,17 +967,17 @@ function createShiftReport(records: {
   const expenses = records.expenses.reduce((sum, record) => sum + recordAmount(record), 0)
   const dutyPayments = records.dutyPayments.reduce((sum, record) => sum + recordAmount(record), 0)
   const totalSales = rupees(pumpSales + oilSales + waterSales)
+  const netCollectable = rupees(totalSales - expenses - dutyPayments)
   const paytmCollection = rupees(paymentRecords.reduce((sum, record) => sum + recordNumber(record, 'totalPaytm', 'Total Paytm'), 0))
-  const cashCollection = rupees(totalSales - paytmCollection)
-  const cashDutyPayments = records.dutyPayments
-    .filter((record) => /\bcash\b/i.test(String(record['Payment Method'] ?? record.paymentMethod ?? '')))
-    .reduce((sum, record) => sum + recordAmount(record), 0)
-  const expectedCash = rupees(cashCollection - expenses - cashDutyPayments)
   const expectedPaytm = rupees(paymentRecords.reduce((sum, record) => {
     const normalPaytm = rupees(recordNumber(record, 'nightPaytm') - recordNumber(record, 'dutyPaytm'))
     return sum + rupees(normalPaytm + recordNumber(record, 'todayPaytm'))
   }, 0))
   const latestCash = sortedCash[0]
+  const cashCollection = latestCash ? rupees(recordAmount(latestCash)) : 0
+  const expectedCash = rupees(netCollectable - expectedPaytm)
+  const totalAccounted = rupees(cashCollection + paytmCollection)
+  const reconciliationDifference = rupees(totalAccounted - netCollectable)
   return {
     ...records,
     cashEntries: sortedCash,
@@ -979,10 +994,13 @@ function createShiftReport(records: {
       totalSales,
       cashCollection,
       paytmCollection,
-      totalCollection: rupees(cashCollection + paytmCollection),
+      totalCollection: totalAccounted,
+      netCollectable,
       expectedCash,
       expectedPaytm,
-      finalShiftTotal: rupees(expectedCash + expectedPaytm)
+      totalAccounted,
+      reconciliationDifference,
+      finalShiftTotal: netCollectable
     }
   }
 }
@@ -1016,28 +1034,58 @@ function shiftReportFromApproval(approval: FirestoreRecord): ShiftReportSnapshot
   const derived = createShiftReport({ pumpReadings, oilSales, waterSales, tankerEntries, expenses, dutyPayments, cashEntries, paymentRecords })
   const savedOrDerived = (key: string, fallback: number) =>
     Object.prototype.hasOwnProperty.call(storedTotals, key) ? recordNumber(storedTotals, key) : fallback
-  const hasSeparateCollectionTotals = Object.prototype.hasOwnProperty.call(storedTotals, 'cashCollection')
+  const pumpSales = pumpReadings.length
+    ? derived.totals.pumpSales
+    : savedOrDerived('pumpSales', savedOrDerived('pumpSalesTotal', derived.totals.pumpSales))
+  const oilSalesTotal = oilSales.length
+    ? derived.totals.oilSales
+    : savedOrDerived('oilSales', savedOrDerived('oilSalesTotal', derived.totals.oilSales))
+  const waterSalesTotal = waterSales.length
+    ? derived.totals.waterSales
+    : savedOrDerived('waterSales', savedOrDerived('waterSalesTotal', derived.totals.waterSales))
+  const expensesTotal = expenses.length
+    ? derived.totals.expenses
+    : savedOrDerived('expenses', savedOrDerived('expensesTotal', derived.totals.expenses))
+  const dutyPaymentsTotal = dutyPayments.length
+    ? derived.totals.dutyPayments
+    : savedOrDerived('dutyPayments', savedOrDerived('dutyPaymentsTotal', derived.totals.dutyPayments))
+  const cashCounted = cashEntries.length
+    ? derived.totals.cashCounted
+    : savedOrDerived('cashCounted', derived.totals.cashCounted)
+  const paytmCollection = paymentRecords.length
+    ? derived.totals.paytmCollection
+    : savedOrDerived('paytmCollection', derived.totals.paytmCollection)
+  const expectedPaytm = paymentRecords.length
+    ? derived.totals.expectedPaytm
+    : savedOrDerived('expectedPaytm', derived.totals.expectedPaytm)
+  const totalSales = rupees(pumpSales + oilSalesTotal + waterSalesTotal)
+  const netCollectable = rupees(totalSales - expensesTotal - dutyPaymentsTotal)
+  const expectedCash = rupees(netCollectable - expectedPaytm)
+  const totalAccounted = rupees(cashCounted + paytmCollection)
   return {
     ...derived,
     totals: {
       ...derived.totals,
-      pumpSales: savedOrDerived('pumpSales', savedOrDerived('pumpSalesTotal', derived.totals.pumpSales)),
-      pumpLitres: savedOrDerived('pumpLitres', derived.totals.pumpLitres),
-      oilSales: savedOrDerived('oilSales', savedOrDerived('oilSalesTotal', derived.totals.oilSales)),
-      waterSales: savedOrDerived('waterSales', savedOrDerived('waterSalesTotal', derived.totals.waterSales)),
-      tankerAmount: savedOrDerived('tankerAmount', savedOrDerived('tankerAmountTotal', derived.totals.tankerAmount)),
-      expenses: savedOrDerived('expenses', savedOrDerived('expensesTotal', derived.totals.expenses)),
-      dutyPayments: savedOrDerived('dutyPayments', savedOrDerived('dutyPaymentsTotal', derived.totals.dutyPayments)),
-      cashCounted: savedOrDerived('cashCounted', derived.totals.cashCounted),
-      totalSales: savedOrDerived('totalSales', derived.totals.totalSales),
-      cashCollection: savedOrDerived('cashCollection', derived.totals.cashCollection),
-      paytmCollection: savedOrDerived('paytmCollection', derived.totals.paytmCollection),
-      totalCollection: savedOrDerived('totalCollection', derived.totals.totalCollection),
-      expectedCash: hasSeparateCollectionTotals
-        ? savedOrDerived('expectedCash', derived.totals.expectedCash)
-        : derived.totals.expectedCash,
-      expectedPaytm: savedOrDerived('expectedPaytm', derived.totals.expectedPaytm),
-      finalShiftTotal: savedOrDerived('finalShiftTotal', derived.totals.finalShiftTotal)
+      pumpSales,
+      pumpLitres: pumpReadings.length ? derived.totals.pumpLitres : savedOrDerived('pumpLitres', derived.totals.pumpLitres),
+      oilSales: oilSalesTotal,
+      waterSales: waterSalesTotal,
+      tankerAmount: tankerEntries.length
+        ? derived.totals.tankerAmount
+        : savedOrDerived('tankerAmount', savedOrDerived('tankerAmountTotal', derived.totals.tankerAmount)),
+      expenses: expensesTotal,
+      dutyPayments: dutyPaymentsTotal,
+      cashCounted,
+      totalSales,
+      cashCollection: cashCounted,
+      paytmCollection,
+      totalCollection: totalAccounted,
+      netCollectable,
+      expectedCash,
+      expectedPaytm,
+      totalAccounted,
+      reconciliationDifference: rupees(totalAccounted - netCollectable),
+      finalShiftTotal: netCollectable
     }
   }
 }
@@ -1138,7 +1186,10 @@ async function exportShiftPdf(report: ShiftReportSnapshot, details: {
     write(`Night INR ${recordNumber(record, 'nightPaytm').toFixed(2)} | Duty INR ${recordNumber(record, 'dutyPaytm').toFixed(2)} | Normal INR ${recordNumber(record, 'normalPaytm').toFixed(2)} | Today's INR ${recordNumber(record, 'todayPaytm').toFixed(2)} | Total INR ${recordNumber(record, 'totalPaytm').toFixed(2)}`)
   })
   write('Final Reconciliation', true)
-  write(`Cash Collection: INR ${report.totals.cashCollection.toFixed(2)} | Paytm Collection: INR ${report.totals.paytmCollection.toFixed(2)} | Total Collection: INR ${report.totals.totalCollection.toFixed(2)}`)
+  write(`Gross Sales: INR ${report.totals.totalSales.toFixed(2)} | Less Expenses and Duty Payments: INR ${(report.totals.expenses + report.totals.dutyPayments).toFixed(2)}`)
+  write(`Net Collectable: INR ${report.totals.netCollectable.toFixed(2)}`)
+  write(`Cash Collection: INR ${report.totals.cashCollection.toFixed(2)} | Paytm Collection: INR ${report.totals.paytmCollection.toFixed(2)}`)
+  write(`Total Accounted: INR ${report.totals.totalAccounted.toFixed(2)} | ${report.totals.reconciliationDifference >= 0 ? 'Excess' : 'Shortage'}: INR ${Math.abs(report.totals.reconciliationDifference).toFixed(2)}`)
   write(`Expected Cash: INR ${report.totals.expectedCash.toFixed(2)} | Cash Counted: INR ${report.totals.cashCounted.toFixed(2)}`)
   write(`Expected Paytm: INR ${report.totals.expectedPaytm.toFixed(2)} | Recorded Paytm: INR ${report.totals.paytmCollection.toFixed(2)}`)
   write(`Final Shift Total: INR ${report.totals.finalShiftTotal.toFixed(2)}`, true)
@@ -1164,6 +1215,9 @@ function ShiftReportReceipt({ report, workerName, workerId, shiftId, shiftDate, 
   const cashDifferenceLabel = `${cashReconciliationResult.status === 'MATCHED'
     ? 'Exact Match'
     : cashReconciliationResult.status === 'SHORTAGE' ? 'Shortage' : 'Excess'} · ₹${Math.abs(cashReconciliationResult.difference).toFixed(2)}`
+  const accountDifferenceLabel = report.totals.reconciliationDifference === 0
+    ? 'Exact Match'
+    : `${report.totals.reconciliationDifference > 0 ? 'Excess' : 'Shortage'} · ₹${Math.abs(report.totals.reconciliationDifference).toFixed(2)}`
   const lineSection = (title: string, lines: string[], subtotal: number, subtotalLabel = title) => (
     <section className="receipt-section">
       <h3>{title}</h3>
@@ -1235,14 +1289,16 @@ function ShiftReportReceipt({ report, workerName, workerId, shiftId, shiftDate, 
       </section>
       <section className="final-summary">
         <h3>Final Shift Totals</h3>
-        <div><span>Cash Collection</span><strong>₹{report.totals.cashCollection.toFixed(2)}</strong></div>
+        <div><span>Gross Sales (Pump + Oil + Water)</span><strong>₹{report.totals.totalSales.toFixed(2)}</strong></div>
+        <div><span>Less: Expenses &amp; Duty Payments</span><strong>₹{totalDeductions.toFixed(2)}</strong></div>
+        <div><span>Net Collectable</span><strong>₹{report.totals.netCollectable.toFixed(2)}</strong></div>
+        <div><span>Cash Collection (Cash Denomination)</span><strong>₹{report.totals.cashCollection.toFixed(2)}</strong></div>
         <div><span>Paytm Collection</span><strong>₹{report.totals.paytmCollection.toFixed(2)}</strong></div>
-        <div><span>Total Collection</span><strong>₹{report.totals.totalCollection.toFixed(2)}</strong></div>
+        <div><span>Total Accounted (Cash + Paytm)</span><strong>₹{report.totals.totalAccounted.toFixed(2)}</strong></div>
+        <div><span>Cash + Paytm Reconciliation</span><strong>{accountDifferenceLabel}</strong></div>
         <div><span>Total Tanker Entries</span><strong>₹{report.totals.tankerAmount.toFixed(2)}</strong></div>
-        <div><span>Less: Total Expenses &amp; Duty Payments</span><strong>₹{totalDeductions.toFixed(2)}</strong></div>
-        <div><span>Expected Net Cash</span><strong>₹{report.totals.expectedCash.toFixed(2)}</strong></div>
-        <div><span>Actual Cash Counted</span><strong>₹{report.totals.cashCounted.toFixed(2)}</strong></div>
-        <div><span>Cash Reconciliation</span><strong>{cashDifferenceLabel}</strong></div>
+        <div><span>Expected Cash</span><strong>₹{report.totals.expectedCash.toFixed(2)}</strong></div>
+        <div><span>Cash Count vs Expected Cash</span><strong>{cashDifferenceLabel}</strong></div>
         <div><span>Expected Paytm</span><strong>₹{report.totals.expectedPaytm.toFixed(2)}</strong></div>
         <div><span>Paytm Reconciliation</span><strong>{paytmReconciliationLabel}</strong></div>
         <div><span>Final Shift Total</span><strong>₹{report.totals.finalShiftTotal.toFixed(2)}</strong></div>
@@ -1386,6 +1442,9 @@ function ShiftSummary({ activeWorker }: { activeWorker: ActiveWorker | null }) {
         cashCollection: report.totals.cashCollection,
         paytmCollection: report.totals.paytmCollection,
         totalCollection: report.totals.totalCollection,
+        netCollectable: report.totals.netCollectable,
+        totalAccounted: report.totals.totalAccounted,
+        reconciliationDifference: report.totals.reconciliationDifference,
         expectedCash: report.totals.expectedCash,
         expectedPaytm: report.totals.expectedPaytm,
         finalShiftTotal: report.totals.finalShiftTotal,
@@ -1470,6 +1529,16 @@ function ShiftSummary({ activeWorker }: { activeWorker: ActiveWorker | null }) {
               <div className="history-status"><strong>{String(shift.status ?? 'Pending')}</strong>
                 <span>{shiftDate} · Submitted {recordDateLabel(shift, 'submittedAt', 'createdAt')}</span>
                 {Boolean(shift.correctionNote) && <span className="no-print">Correction requested: {String(shift.correctionNote)}</span>}
+              </div>
+              <div className="history-summary-grid">
+                <div><span>Gross Sales</span><strong>₹{report.totals.totalSales.toFixed(2)}</strong></div>
+                <div><span>Net Collectable</span><strong>₹{report.totals.netCollectable.toFixed(2)}</strong></div>
+                <div><span>Cash Collection</span><strong>₹{report.totals.cashCollection.toFixed(2)}</strong></div>
+                <div><span>Paytm Collection</span><strong>₹{report.totals.paytmCollection.toFixed(2)}</strong></div>
+                <div><span>Total Accounted</span><strong>₹{report.totals.totalAccounted.toFixed(2)}</strong></div>
+                <div><span>Shortage / Excess</span><strong>{report.totals.reconciliationDifference === 0
+                  ? 'Balanced'
+                  : `${report.totals.reconciliationDifference > 0 ? 'Excess' : 'Shortage'} ₹${Math.abs(report.totals.reconciliationDifference).toFixed(2)}`}</strong></div>
               </div>
               <div className="history-actions no-print">
                 <button className="secondary compact" onClick={() => setExpandedHistoryId(opened ? '' : shift.id)}>{opened ? 'Hide Full Account' : 'View Full Account'}</button>
@@ -1611,25 +1680,14 @@ function Dashboard({ role, activeWorker }: { role: Role; activeWorker: ActiveWor
     ...record,
     createdAt: record.shiftStartTime ?? record.submittedAt ?? record.createdAt
   }))
+  const todaysApprovedTotals = todaysApproved.map((record) => shiftReportFromApproval(record).totals)
   const cards = isWorker
     ? [['Shift Status', activeShift ? 'In Progress' : 'Not Started'], ['Today’s Sales', '₹0'], ['Pending Corrections', '0'], ['Notifications', '0']]
     : [
-      ['Today’s Sales', `₹${todaysApproved.reduce((sum, record) => sum + recordNumber(
-        typeof record.totals === 'object' && record.totals !== null ? record.totals as Record<string, unknown> : record,
-        'totalSales'
-      ), 0).toFixed(2)}`],
-      ['Cash Collection', `₹${todaysApproved.reduce((sum, record) => sum + recordNumber(
-        typeof record.totals === 'object' && record.totals !== null ? record.totals as Record<string, unknown> : record,
-        'cashCollection'
-      ), 0).toFixed(2)}`],
-      ['Paytm Collection', `₹${todaysApproved.reduce((sum, record) => sum + recordNumber(
-        typeof record.totals === 'object' && record.totals !== null ? record.totals as Record<string, unknown> : record,
-        'paytmCollection'
-      ), 0).toFixed(2)}`],
-      ['Total Collection', `₹${todaysApproved.reduce((sum, record) => sum + recordNumber(
-        typeof record.totals === 'object' && record.totals !== null ? record.totals as Record<string, unknown> : record,
-        'totalCollection'
-      ), 0).toFixed(2)}`],
+      ['Today’s Sales', `₹${todaysApprovedTotals.reduce((sum, totals) => sum + totals.totalSales, 0).toFixed(2)}`],
+      ['Cash Collection', `₹${todaysApprovedTotals.reduce((sum, totals) => sum + totals.cashCollection, 0).toFixed(2)}`],
+      ['Paytm Collection', `₹${todaysApprovedTotals.reduce((sum, totals) => sum + totals.paytmCollection, 0).toFixed(2)}`],
+      ['Total Accounted', `₹${todaysApprovedTotals.reduce((sum, totals) => sum + totals.totalAccounted, 0).toFixed(2)}`],
       ['Pending Approvals', String(approvalRecords.filter((record) => record.status === 'Pending').length)],
       ['Approved Shifts', String(approvedRecords.length)],
     ]
@@ -2109,7 +2167,7 @@ function WorkerPayment({ activeWorker }: { activeWorker: ActiveWorker | null }) 
         const created = await createRecord('worker_payments', data)
         setPaymentRecord({ id: created.id, ...data })
       }
-      setSuccess('Payment details saved successfully.')
+      setSuccess('Paytm details saved successfully.')
     } catch (e: unknown) {
       setError(errorMessage(e))
     } finally {
@@ -2119,7 +2177,7 @@ function WorkerPayment({ activeWorker }: { activeWorker: ActiveWorker | null }) 
 
   return (
     <section className="page">
-      <div className="page-head"><div><p className="eyebrow">WORKER PAYMENT</p><h1>Paytm Details</h1></div></div>
+      <div className="page-head"><div><p className="eyebrow">WORKER PAYTM</p><h1>Paytm Details</h1></div></div>
       {error && <div className="error">{error}</div>}
       {shiftError && <div className="error">{shiftError}</div>}
       {success && <div className="success">{success}</div>}
@@ -2130,8 +2188,8 @@ function WorkerPayment({ activeWorker }: { activeWorker: ActiveWorker | null }) 
         <article className="fuel-price-card"><h2>Today's Paytm</h2><label>Today's Paytm Amount<input type="number" min="0" step="0.01" value={todayPaytm} onChange={(e) => setTodayPaytm(Math.max(0, Number(e.target.value)))} /></label></article>
         <article className="fuel-price-card"><h2>Total Paytm</h2><div className="grand-total compact-total"><span>Normal + Today's</span><strong>₹{totalPaytm.toFixed(2)}</strong></div></article>
       </div>
-      {!activeShift && !shiftLoading && <div className="empty compact-empty">Start a new shift to enter payment details.</div>}
-      <button className="primary save-cash" disabled={saving || paymentLoading || !activeWorker || !activeShift || shiftLoading} onClick={() => { void save() }}>{saving ? 'Saving…' : paymentLoading ? 'Loading…' : 'Save Payment Details'}</button>
+      {!activeShift && !shiftLoading && <div className="empty compact-empty">Start a new shift to enter Paytm details.</div>}
+      <button className="primary save-cash" disabled={saving || paymentLoading || !activeWorker || !activeShift || shiftLoading} onClick={() => { void save() }}>{saving ? 'Saving…' : paymentLoading ? 'Loading…' : 'Save Paytm Details'}</button>
     </section>
   )
 }
@@ -2301,6 +2359,18 @@ function AppShell({ role, activeWorker, onExit, onLogout }: {
           {role === 'ADMIN' && <button className="secondary compact" onClick={onLogout}>Logout</button>}
         </div>
       </header>
+      <aside className="left-sidebar">
+        <nav className="sidebar-nav" aria-label="Main navigation">
+          {nav.map(([label, path, Icon]) =>
+            <NavLink key={path} to={path} end={path === '/'} title={label}
+              className={({ isActive }) => isActive ? 'sidebar-link active' : 'sidebar-link'}>
+              <Icon />
+              <span className="sidebar-full-label">{label}</span>
+              <span className="sidebar-short-label">{shortNavLabels[label] ?? label}</span>
+            </NavLink>
+          )}
+        </nav>
+      </aside>
       <main className="content">
         <Routes>
           <Route path="/" element={<Dashboard role={role} activeWorker={activeWorker} />} />
@@ -2320,13 +2390,11 @@ function AppShell({ role, activeWorker, onExit, onLogout }: {
           <Route path="/water-sales" element={<GenericModule title="Distilled Water Sales" collectionName="distilled_water_sales" fields={['Product Name', 'Number of Bottles Sold', 'Bottle Price']} role={role} activeWorker={activeWorker} />} />
           <Route path="/pump-reading" element={<PumpReading role={role} activeWorker={activeWorker} />} />
           <Route path="/cash" element={<Cash role={role} activeWorker={activeWorker} />} />
+          <Route path="/paytm" element={<WorkerPayment activeWorker={activeWorker} />} />
           <Route path="/payment" element={<WorkerPayment activeWorker={activeWorker} />} />
           <Route path="/shift-summary" element={<ShiftSummary activeWorker={activeWorker} />} />
         </Routes>
       </main>
-      <nav className="bottom-nav" aria-label="Main navigation">
-        {nav.map(([label, path, Icon]) => <NavLink key={path} to={path} end={path === '/'} className={({ isActive }) => isActive ? 'active' : ''}><Icon /><span>{label}</span></NavLink>)}
-      </nav>
     </div>
   )
 }
