@@ -46,7 +46,7 @@ service cloud.firestore {
     function workerEntryCollection(name) {
       return name in [
         'pump_readings', 'tanker_entries', 'expenses', 'duty_payments',
-        'oil_sales', 'distilled_water_sales', 'cash_entries', 'shifts', 'shift_approvals'
+        'oil_sales', 'distilled_water_sales', 'cash_entries', 'worker_payments', 'shifts', 'shift_approvals'
       ];
     }
 
