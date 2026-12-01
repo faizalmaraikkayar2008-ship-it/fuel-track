@@ -2,12 +2,13 @@ import { useCallback, useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { BrowserRouter, NavLink, Route, Routes } from 'react-router-dom'
 import {
-  Activity, Bell, Calculator, ChevronRight, Droplets, Fuel, Gauge, LayoutDashboard,
+  Activity, Bell, Calculator, ChevronRight, Droplets, Eye, EyeOff, Fuel, Gauge, LayoutDashboard,
   Pencil, Printer, ShieldCheck, Trash2, Truck, UserRound, Users, WalletCards, Wrench
 } from 'lucide-react'
-import { collection, deleteDoc, doc, serverTimestamp, writeBatch } from 'firebase/firestore'
+import { signInWithEmailAndPassword } from 'firebase/auth'
+import { collection, deleteDoc, doc, getDoc, getDocs, query, serverTimestamp, where, writeBatch } from 'firebase/firestore'
 import { auth, db, firebaseConfigured } from './lib/firebase'
-import { logout, startOwnerOtp } from './lib/firebase-auth'
+import { logout } from './lib/firebase-auth'
 import { createRecord, listRecords, subscribeRecords, updateRecord, type FirestoreRecord } from './lib/firestore'
 import { cashReconciliation, cashTotal, litres, rupees } from './utils/calculations'
 
@@ -26,7 +27,7 @@ const pumpNames = [
 const ownerNav = [
   ['Dashboard', '/', LayoutDashboard], ['Workers', '/workers', Users], ['Bunk Details', '/bunk', Fuel],
   ['Fuel Price', '/fuel-price', Droplets], ['Tanker', '/lorries', Truck],
-  ['Approvals', '/approvals', ShieldCheck],
+  ['Approvals', '/approvals', ShieldCheck], ['Shift History', '/shift-summary', Activity],
 ] as const
 
 const workerNav = [
@@ -50,6 +51,11 @@ const shortNavLabels: Record<string, string> = {
 
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : 'Something went wrong. Please try again.'
+}
+
+function ownerLoginEmail(mobile: string, countryCode: string) {
+  const phoneDigits = `${countryCode}${mobile}`.replace(/\D/g, '')
+  return `${phoneDigits}@fueltrack.app`
 }
 
 function localDateInputValue() {
@@ -78,7 +84,7 @@ function SetupScreen() {
         <p>Firebase credentials are missing. Add the six <code>VITE_FIREBASE_*</code> values to <code>.env.local</code>, then restart the app.</p>
         <ol>
           <li>Create a Firebase project and register a Web App</li>
-          <li>Enable Phone Authentication</li>
+          <li>Enable Email/Password Authentication for owner accounts</li>
           <li>Create Firestore and Firebase Storage</li>
           <li>Copy your Firebase config into <code>.env.local</code></li>
         </ol>
@@ -106,7 +112,7 @@ function Landing({ onOwnerLogin, onWorker, error }: {
         <div className="login-grid">
           <button className="login-card" onClick={onOwnerLogin}>
             <span className="login-icon navy"><ShieldCheck /></span>
-            <span><strong>Owner Login</strong><small>Secure mobile OTP</small></span>
+            <span><strong>Owner Login</strong><small>Phone number and password</small></span>
             <ChevronRight />
           </button>
           <button className="login-card" onClick={onWorker}>
@@ -124,33 +130,42 @@ function Landing({ onOwnerLogin, onWorker, error }: {
 function OwnerLogin({ onComplete, onBack }: { onComplete: () => void; onBack: () => void }) {
   const [mobile, setMobile] = useState('')
   const [country, setCountry] = useState('+91')
-  const [otp, setOtp] = useState('')
-  const [confirmation, setConfirmation] = useState<Awaited<ReturnType<typeof startOwnerOtp>> | null>(null)
+  const [password, setPassword] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
 
-  const sendOtp = async () => {
+  const login = async (event: FormEvent) => {
+    event.preventDefault()
     setError('')
-    setLoading(true)
-    try {
-      const result = await startOwnerOtp(mobile.replace(/\D/g, ''), country, 'recaptcha-container')
-      setConfirmation(result)
-    } catch (e: unknown) {
-      setError(errorMessage(e))
-    } finally {
-      setLoading(false)
+    const digits = mobile.replace(/\D/g, '')
+    if (digits.length < 7) {
+      setError('Enter a valid owner mobile number.')
+      return
     }
-  }
-
-  const verifyOtp = async () => {
-    if (!confirmation) return
+    if (!password) {
+      setError('Enter your owner password.')
+      return
+    }
     setLoading(true)
-    setError('')
     try {
-      await confirmation.confirm(otp)
+      if (!auth || !db) throw new Error('Firebase is not configured')
+      const credential = await signInWithEmailAndPassword(auth, ownerLoginEmail(mobile, country), password)
+      const ownerProfile = await getDoc(doc(db, 'users', credential.user.uid))
+      const ownerRole = ownerProfile.exists() ? ownerProfile.data().role : null
+      if (ownerRole !== 'OWNER' && ownerRole !== 'ADMIN') {
+        await logout()
+        throw new Error('This account is not configured for owner access.')
+      }
       onComplete()
     } catch (e: unknown) {
-      setError(errorMessage(e))
+      const errorCode = typeof e === 'object' && e !== null && 'code' in e ? String(e.code) : ''
+      if (errorCode.startsWith('auth/invalid-credential') || errorCode === 'auth/user-not-found' ||
+        errorCode === 'auth/wrong-password' || errorCode === 'auth/invalid-email') {
+        setError('The phone number or password is incorrect.')
+      } else {
+        setError(errorMessage(e))
+      }
     } finally {
       setLoading(false)
     }
@@ -158,29 +173,35 @@ function OwnerLogin({ onComplete, onBack }: { onComplete: () => void; onBack: ()
 
   return (
     <main className="auth-page">
-      <div id="recaptcha-container" />
       <button className="back" onClick={onBack}>← Back</button>
-      <div className="auth-card">
+      <form className="auth-card" onSubmit={(event) => { void login(event) }}>
         <img className="brand-logo auth-logo" src="/logo.png" alt="FuelTrack" />
         <p className="eyebrow">ADMIN ACCOUNT</p>
         <h1>Owner Login</h1>
-        <p className="muted">Verify your registered owner mobile number.</p>
+        <p className="muted">Sign in with your registered owner phone number and password.</p>
         <label>Country Code
           <select value={country} onChange={(e) => setCountry(e.target.value)}>
             <option>+91</option><option>+1</option><option>+971</option><option>+44</option>
           </select>
         </label>
-        <label>Mobile Number
+        <label>Owner Mobile Number
           <input inputMode="tel" value={mobile} onChange={(e) => setMobile(e.target.value)} placeholder="98765 43210" />
         </label>
-        {confirmation && <label>OTP Code
-          <input inputMode="numeric" value={otp} onChange={(e) => setOtp(e.target.value)} placeholder="6-digit OTP" />
-        </label>}
+        <label>Owner Password
+          <span className="password-field">
+            <input type={showPassword ? 'text' : 'password'} autoComplete="current-password" value={password}
+              onChange={(e) => setPassword(e.target.value)} placeholder="Enter your password" />
+            <button type="button" className="password-toggle" aria-label={showPassword ? 'Hide password' : 'Show password'}
+              onClick={() => setShowPassword((visible) => !visible)}>
+              {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+            </button>
+          </span>
+        </label>
         {error && <div className="error">{error}</div>}
-        <button className="primary" disabled={loading} onClick={confirmation ? verifyOtp : sendOtp}>
-          {loading ? 'Please wait…' : confirmation ? 'Verify OTP' : 'Send OTP'}
+        <button className="primary" type="submit" disabled={loading}>
+          {loading ? 'Signing in…' : 'Login'}
         </button>
-      </div>
+      </form>
     </main>
   )
 }
@@ -1307,7 +1328,30 @@ function ShiftReportReceipt({ report, workerName, workerId, shiftId, shiftDate, 
   )
 }
 
-function ShiftSummary({ activeWorker }: { activeWorker: ActiveWorker | null }) {
+async function deleteShiftHistoryRecord(approval: FirestoreRecord) {
+  const firestore = db
+  if (!firestore) throw new Error('Firebase is not configured')
+  const shiftId = typeof approval.shiftId === 'string' ? approval.shiftId : ''
+  if (!shiftId) throw new Error('This history record has no linked shift ID and cannot be safely deleted.')
+  const shiftEntries = [
+    'pump_readings', 'tanker_entries', 'expenses', 'duty_payments',
+    'oil_sales', 'distilled_water_sales', 'cash_entries', 'worker_payments'
+  ]
+  const snapshots = await Promise.all(shiftEntries.map((name) =>
+    getDocs(query(collection(firestore, name), where('shiftId', '==', shiftId)))
+  ))
+  const entryRefs = snapshots.flatMap((snapshot) => snapshot.docs.map((entry) => entry.ref))
+  if (entryRefs.length + 2 > 500) {
+    throw new Error('This shift has too many linked records to delete in one safe operation.')
+  }
+  const batch = writeBatch(firestore)
+  entryRefs.forEach((entryRef) => batch.delete(entryRef))
+  batch.delete(doc(firestore, 'shifts', shiftId))
+  batch.delete(doc(firestore, 'shift_approvals', approval.id))
+  await batch.commit()
+}
+
+function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: ActiveWorker | null }) {
   const [activeShift, setActiveShift] = useState<FirestoreRecord | null>(null)
   const [report, setReport] = useState<ShiftReportSnapshot | null>(null)
   const [history, setHistory] = useState<FirestoreRecord[]>([])
@@ -1316,17 +1360,20 @@ function ShiftSummary({ activeWorker }: { activeWorker: ActiveWorker | null }) {
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
   const [expandedHistoryId, setExpandedHistoryId] = useState('')
+  const [deleteTarget, setDeleteTarget] = useState<FirestoreRecord | null>(null)
+  const [deletingId, setDeletingId] = useState('')
   const { bunkName, bunkError } = useBunkName()
 
   const loadShiftData = useCallback(async () => {
-    if (!activeWorker) throw new Error('The approved worker profile is not available')
-    const workerFilter = workerRecordFilter(activeWorker)
-    if (!workerFilter) throw new Error('The approved worker session is unavailable')
+    if (role === 'WORKER' && !activeWorker) throw new Error('The approved worker profile is not available')
+    const workerFilter = role === 'WORKER' ? workerRecordFilter(activeWorker) : undefined
     const [shifts, approvals] = await Promise.all([
-      listRecords('shifts', workerFilter),
+      role === 'WORKER' ? listRecords('shifts', workerFilter) : Promise.resolve([]),
       listRecords('shift_approvals', workerFilter)
     ])
-    const currentShift = shifts.find((shift) => shift.status === 'In Progress') ?? null
+    const currentShift = role === 'WORKER'
+      ? shifts.find((shift) => shift.status === 'In Progress') ?? null
+      : null
     const orderedHistory = approvals.sort((a, b) =>
       timestampValue(b.submittedAt ?? b.createdAt) - timestampValue(a.submittedAt ?? a.createdAt)
     )
@@ -1354,7 +1401,7 @@ function ShiftSummary({ activeWorker }: { activeWorker: ActiveWorker | null }) {
     }))
     const shiftRecords = Object.fromEntries(entries) as unknown as Parameters<typeof createShiftReport>[0]
     return { currentShift, report: createShiftReport(shiftRecords), history: orderedHistory }
-  }, [activeWorker])
+  }, [activeWorker, role])
 
   const refresh = useCallback(async () => {
     setLoading(true)
@@ -1376,13 +1423,15 @@ function ShiftSummary({ activeWorker }: { activeWorker: ActiveWorker | null }) {
   }, [refresh])
 
   useEffect(() => {
-    if (!activeWorker) return
-    const workerFilter = workerRecordFilter(activeWorker)
-    if (!workerFilter) return
+    if (role === 'WORKER' && !activeWorker) return
+    const workerFilter = role === 'WORKER' ? workerRecordFilter(activeWorker) : undefined
     let active = true
     let refreshTimer: ReturnType<typeof setTimeout> | null = null
-    const unsubscribe = (['shifts', 'shift_approvals', 'pump_readings', 'oil_sales', 'distilled_water_sales',
-      'tanker_entries', 'expenses', 'duty_payments', 'cash_entries', 'worker_payments'] as const).map((collectionName) =>
+    const collections = role === 'WORKER'
+      ? ['shifts', 'shift_approvals', 'pump_readings', 'oil_sales', 'distilled_water_sales',
+        'tanker_entries', 'expenses', 'duty_payments', 'cash_entries', 'worker_payments'] as const
+      : ['shift_approvals'] as const
+    const unsubscribe = collections.map((collectionName) =>
       subscribeRecords(collectionName, () => {
         if (refreshTimer) clearTimeout(refreshTimer)
         refreshTimer = setTimeout(() => {
@@ -1397,7 +1446,29 @@ function ShiftSummary({ activeWorker }: { activeWorker: ActiveWorker | null }) {
       if (refreshTimer) clearTimeout(refreshTimer)
       unsubscribe.forEach((stop) => stop())
     }
-  }, [activeWorker, refresh])
+  }, [activeWorker, role, refresh])
+
+  const confirmDelete = async () => {
+    if (!deleteTarget) return
+    if (role === 'WORKER' && deleteTarget.status === 'Approved') {
+      setError('Approved shifts are locked and cannot be deleted by workers.')
+      setDeleteTarget(null)
+      return
+    }
+    setDeletingId(deleteTarget.id)
+    setError('')
+    setSuccess('')
+    try {
+      await deleteShiftHistoryRecord(deleteTarget)
+      setHistory((previous) => previous.filter((shift) => shift.id !== deleteTarget.id))
+      setSuccess(`Shift history for ${recordDateLabel(deleteTarget, 'shiftStartTime', 'submittedAt', 'createdAt')} was deleted.`)
+      setDeleteTarget(null)
+    } catch (e: unknown) {
+      setError(errorMessage(e))
+    } finally {
+      setDeletingId('')
+    }
+  }
 
   const submitForApproval = async () => {
     if (!activeShift || !report || !activeWorker) return
@@ -1489,15 +1560,15 @@ function ShiftSummary({ activeWorker }: { activeWorker: ActiveWorker | null }) {
 
   return (
     <section className="page">
-      <div className="page-head"><div><p className="eyebrow">WORKER SHIFT</p><h1>Shift History</h1>
+      <div className="page-head"><div><p className="eyebrow">{role === 'ADMIN' ? 'OWNER SHIFT' : 'WORKER SHIFT'}</p><h1>Shift History</h1>
         {activeWorker && <p className="muted">{activeWorker.name} · Worker ID: {activeWorker.workerId}</p>}
       </div><button className="secondary compact" onClick={() => { void refresh() }} disabled={loading}>Refresh</button></div>
       {error && <div className="error">{error}</div>}
       {bunkError && <div className="error">Bunk details could not be loaded: {bunkError}</div>}
       {success && <div className="success">{success}</div>}
       {loading ? <div className="empty compact-empty"><div className="spinner" />Loading shift report…</div> :
-        !activeShift || !report ? <div className="panel"><h2>No active shift</h2><p className="muted">Start a shift from Home to create a live closing report.</p></div> :
-        <>
+        role === 'WORKER' && (!activeShift || !report) ? <div className="panel"><h2>No active shift</h2><p className="muted">Start a shift from Home to create a live closing report.</p></div> :
+        role === 'WORKER' && activeShift && report ? <>
           <div className="printable panel" id={`shift-report-${activeShift.id}`}>
             <p className="muted">Started {recordDateLabel(activeShift, 'startTime', 'createdAt')}</p>
             <ShiftReportReceipt
@@ -1514,7 +1585,7 @@ function ShiftSummary({ activeWorker }: { activeWorker: ActiveWorker | null }) {
           <button className="primary save-cash no-print" disabled={saving} onClick={() => { void submitForApproval() }}>
             {saving ? 'Submitting…' : 'Submit Shift for Owner Approval'}
           </button>
-        </>}
+        </> : null}
       <section className="panel printable history-print-container">
         <h2>Completed Shift History</h2>
         {loading ? <div className="empty compact-empty"><div className="spinner" />Loading history…</div> :
@@ -1551,8 +1622,13 @@ function ShiftSummary({ activeWorker }: { activeWorker: ActiveWorker | null }) {
                   bunkName,
                   status: shiftStatus
                 }).catch((e: unknown) => setError(errorMessage(e))) }}>Export PDF</button>
+                <button className="secondary compact danger-action" disabled={deletingId === shift.id || (role === 'WORKER' && shiftStatus === 'Approved')}
+                  title={role === 'WORKER' && shiftStatus === 'Approved' ? 'Approved shifts are locked for workers.' : 'Delete this shift history'}
+                  onClick={() => { setError(''); setDeleteTarget(shift) }}>
+                  <Trash2 size={16} />{deletingId === shift.id ? 'Deleting…' : 'Delete'}
+                </button>
                 <button className="secondary compact" disabled title="Submitted shift accounts are read-only under the current approval rules">Edit</button>
-                <span className="muted">Read-only under current approval rules</span>
+                {role === 'WORKER' && <span className="muted">Approved shifts are locked for workers</span>}
               </div>
               <div className={opened ? 'history-account' : 'history-account history-account-collapsed'}>
                 <ShiftReportReceipt
@@ -1569,6 +1645,19 @@ function ShiftSummary({ activeWorker }: { activeWorker: ActiveWorker | null }) {
             </article>
           })}</div>}
       </section>
+      {deleteTarget && <div className="dialog-backdrop">
+        <section className="confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="delete-shift-title">
+          <h2 id="delete-shift-title">Delete shift history?</h2>
+          <p>Are you sure you want to delete this shift history? This cannot be undone.</p>
+          {error && <div className="error">{error}</div>}
+          <div className="confirm-actions">
+            <button type="button" className="secondary" disabled={Boolean(deletingId)} onClick={() => setDeleteTarget(null)}>Cancel</button>
+            <button type="button" className="danger-button" disabled={Boolean(deletingId)} onClick={() => { void confirmDelete() }}>
+              <Trash2 size={16} />{deletingId ? 'Deleting…' : 'Delete Shift'}
+            </button>
+          </div>
+        </section>
+      </div>}
     </section>
   )
 }
@@ -2343,11 +2432,12 @@ function WorkerPicker({ onSelect, onBack }: {
   )
 }
 
-function AppShell({ role, activeWorker, onExit, onLogout }: {
+function AppShell({ role, activeWorker, onExit, onLogout, sessionError }: {
   role: Role
   activeWorker: ActiveWorker | null
   onExit: () => void
   onLogout: () => void
+  sessionError: string
 }) {
   const nav = role === 'WORKER' ? workerNav : ownerNav
   return (
@@ -2372,6 +2462,7 @@ function AppShell({ role, activeWorker, onExit, onLogout }: {
         </nav>
       </aside>
       <main className="content">
+        {sessionError && <div className="error">{sessionError}</div>}
         <Routes>
           <Route path="/" element={<Dashboard role={role} activeWorker={activeWorker} />} />
           <Route path="/workers" element={<WorkersManagement />} />
@@ -2392,7 +2483,7 @@ function AppShell({ role, activeWorker, onExit, onLogout }: {
           <Route path="/cash" element={<Cash role={role} activeWorker={activeWorker} />} />
           <Route path="/paytm" element={<WorkerPayment activeWorker={activeWorker} />} />
           <Route path="/payment" element={<WorkerPayment activeWorker={activeWorker} />} />
-          <Route path="/shift-summary" element={<ShiftSummary activeWorker={activeWorker} />} />
+          <Route path="/shift-summary" element={<ShiftSummary role={role} activeWorker={activeWorker} />} />
         </Routes>
       </main>
     </div>
@@ -2406,30 +2497,74 @@ export default function App() {
   const [workerPickerOpen, setWorkerPickerOpen] = useState(false)
   const [showLanding, setShowLanding] = useState(true)
   const [accessError, setAccessError] = useState('')
+  const [authReady, setAuthReady] = useState(!auth)
 
   useEffect(() => {
-    if (!auth) return
+    const firestore = db
+    if (!auth || !firestore) {
+      setAuthReady(true)
+      return
+    }
+    let active = true
+    let validationId = 0
     const unsubscribe = auth.onAuthStateChanged((user) => {
-      if (!user || user.isAnonymous) return
-      setRole('ADMIN')
-      setActiveWorker(null)
-      setShowLanding(false)
+      const currentValidation = ++validationId
+      void (async () => {
+        if (!user || user.isAnonymous) {
+          if (active && currentValidation === validationId) {
+            setRole(null)
+            setActiveWorker(null)
+            setShowLanding(true)
+            setAuthReady(true)
+          }
+          return
+        }
+        try {
+          const profile = await getDoc(doc(firestore, 'users', user.uid))
+          const userRole = profile.exists() ? profile.data().role : null
+          if (userRole !== 'OWNER' && userRole !== 'ADMIN') {
+            await logout()
+            if (active && currentValidation === validationId) {
+              setRole(null)
+              setShowLanding(true)
+              setAccessError('Your Firebase account is not authorized for the Owner Dashboard.')
+            }
+            return
+          }
+          if (active && currentValidation === validationId) {
+            setRole('ADMIN')
+            setActiveWorker(null)
+            setShowLanding(false)
+            setAccessError('')
+          }
+        } catch (error: unknown) {
+          let logoutFailure = ''
+          try {
+            await logout()
+          } catch (logoutError: unknown) {
+            logoutFailure = ` Sign out failed: ${errorMessage(logoutError)}`
+          }
+          if (active && currentValidation === validationId) {
+            setRole(null)
+            setActiveWorker(null)
+            setShowLanding(true)
+            setAccessError(`Could not verify the signed-in account: ${errorMessage(error)}${logoutFailure}`)
+          }
+        } finally {
+          if (active && currentValidation === validationId) setAuthReady(true)
+        }
+      })()
     })
-    return unsubscribe
+    return () => {
+      active = false
+      unsubscribe()
+    }
   }, [])
 
   const enterWorker = () => {
     setAccessError('')
     setShowLanding(false)
     setWorkerPickerOpen(true)
-  }
-
-  const exitDashboard = () => {
-    if (role === 'WORKER') {
-      setRole(null)
-      setActiveWorker(null)
-    }
-    setShowLanding(true)
   }
 
   const signOutOwner = async () => {
@@ -2447,10 +2582,12 @@ export default function App() {
   }
 
   if (!firebaseConfigured) return <SetupScreen />
+  if (!authReady) return <main className="auth-page"><div className="auth-card"><div className="spinner" />Verifying session…</div></main>
   if (loginOpen) return <OwnerLogin onComplete={() => {
     setLoginOpen(false)
     setRole('ADMIN')
     setShowLanding(false)
+    setAccessError('')
   }} onBack={() => setLoginOpen(false)} />
   if (workerPickerOpen) {
     return <WorkerPicker
@@ -2470,7 +2607,8 @@ export default function App() {
     />
   }
   if (role) return <BrowserRouter>
-    <AppShell role={role} activeWorker={activeWorker} onExit={exitDashboard} onLogout={() => { void signOutOwner() }} />
+    <AppShell role={role} activeWorker={activeWorker} onExit={() => { void signOutOwner() }}
+      onLogout={() => { void signOutOwner() }} sessionError={accessError} />
   </BrowserRouter>
-  return <Landing onOwnerLogin={() => setLoginOpen(true)} onWorker={enterWorker} error={accessError} />
+  return <Landing onOwnerLogin={() => { setAccessError(''); setLoginOpen(true) }} onWorker={enterWorker} error={accessError} />
 }
