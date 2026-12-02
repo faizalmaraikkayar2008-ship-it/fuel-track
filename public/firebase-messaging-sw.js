@@ -23,10 +23,14 @@ const messaging = getMessaging(firebaseApp)
 onBackgroundMessage(messaging, async (payload) => {
   const data = payload.data ?? {}
   const notification = payload.notification ?? {}
-  const title = data.title || notification.title || 'FuelTrack – Shift Completed'
-  const body = data.body || notification.body || 'A worker completed their shift.'
-  const url = data.clickAction || '/'
+  const title = String(data.title || notification.title || 'FuelTrack – Shift Completed')
+  const body = String(data.body || notification.body || 'A worker completed their shift.')
+  const url = String(data.clickAction || '/')
+  const tag = data.shiftId ? `fueltrack-shift-${data.shiftId}` : undefined
   const displayedNotifications = await self.registration.getNotifications()
+  const matchingTag = displayedNotifications.find((item) => tag && item.tag === tag)
+  if (matchingTag?.title === title && matchingTag.body === body) return
+  if (matchingTag) matchingTag.close()
   if (displayedNotifications.some((item) => item.title === title && item.body === body)) return
   return self.registration.showNotification(title, {
     body,
@@ -35,7 +39,7 @@ onBackgroundMessage(messaging, async (payload) => {
     vibrate: [200, 100, 200],
     requireInteraction: true,
     silent: false,
-    tag: data.shiftId ? `fueltrack-shift-${data.shiftId}` : undefined,
+    tag,
     data: { url }
   })
 })

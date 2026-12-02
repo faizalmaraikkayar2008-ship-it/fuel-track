@@ -119,10 +119,11 @@ export default async function notifyOwner(req, res) {
       - amount(approval.tankerAmountTotal ?? totals.tankerAmount, 'account credit')
       - amount(approval.expensesTotal ?? totals.expenses, 'expenses')
       - amount(approval.dutyPaymentsTotal ?? totals.dutyPayments, 'duty payment')
-    const workerName = String(user.workerName || shift.workerName || 'A worker')
+    const workerName = String(user.workerName || shift.workerName || 'Worker')
     const formattedSales = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 }).format(netSales)
     const title = 'FuelTrack – Shift Completed'
     const messageBody = `${workerName} completed their shift. Net Sales: ₹${formattedSales}`
+    const notificationTag = `fueltrack-shift-${shiftId}`
 
     claimId = randomUUID()
     const claimed = await firestore.runTransaction(async (transaction) => {
@@ -151,20 +152,23 @@ export default async function notifyOwner(req, res) {
         const tokenBatch = ownerTokens.slice(offset, offset + 500)
         const response = await getMessaging(app).sendEachForMulticast({
           tokens: tokenBatch.map((tokenDocument) => tokenDocument.data().token),
-          notification: { title, body: messageBody },
+          notification: { title: String(title), body: String(messageBody) },
           data: {
-            title,
-            body: messageBody,
-            icon: '/logo-192.png',
-            clickAction: '/',
-            shiftId,
-            shiftDate
+            title: String(title),
+            body: String(messageBody),
+            icon: String('/logo-192.png'),
+            clickAction: String('/'),
+            shiftId: String(shiftId),
+            shiftDate: String(shiftDate)
           },
           webpush: {
             headers: { Urgency: 'high' },
             notification: {
+              title: String(title),
+              body: String(messageBody),
               icon: '/logo-192.png',
               badge: '/logo-192.png',
+              tag: notificationTag,
               vibrate: [200, 100, 200],
               requireInteraction: true,
               silent: false,
