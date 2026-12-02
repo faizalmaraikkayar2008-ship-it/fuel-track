@@ -74,6 +74,13 @@ function workerLoginEmail(workerId: string) {
   return `${workerId.trim().toLowerCase()}@fueltrack.app`
 }
 
+async function hashWorkerPin(pin: string) {
+  if (!/^\d{4}$/.test(pin)) throw new Error('PIN must contain exactly 4 digits')
+  if (!globalThis.crypto?.subtle) throw new Error('Secure PIN hashing is unavailable in this browser')
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(pin))
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')
+}
+
 function secondaryWorkerAuth() {
   const app = getApps().find((item) => item.name === 'SecondaryWorkerCreator')
     ?? initializeApp(firebaseConfig, 'SecondaryWorkerCreator')
@@ -258,7 +265,8 @@ async function syncWorkerDirectory(profiles: FirestoreRecord[]) {
       workerName,
       loginEmail: String(profile.loginEmail ?? workerLoginEmail(workerId)),
       status: workerProfileStatus(profile),
-      loginReady: Boolean(profile.authUid)
+      loginReady: Boolean(profile.authUid),
+      pinReady: Boolean(profile.pinHash)
     })
   })
 
@@ -306,7 +314,8 @@ function WorkersManagement() {
     setEditing(worker)
     setValues({
       'Worker Name': workerProfileName(worker),
-      'Worker Password': ''
+      'Worker Password': '',
+      'Worker PIN': ''
     })
     setShowWorkerPassword(false)
     setOpen(true)
@@ -323,7 +332,10 @@ function WorkersManagement() {
       if (!db) throw new Error('Firebase is not configured')
       const workerName = String(values['Worker Name'] ?? '').trim()
       const password = values['Worker Password'] ?? ''
+      const pin = values['Worker PIN'] ?? ''
       if (!workerName) throw new Error('Worker Name is required')
+      if (!/^\d{4}$/.test(pin)) throw new Error('PIN must contain exactly 4 digits')
+      const pinHash = await hashWorkerPin(pin)
       const workerId = editing ? workerProfileId(editing) : `WRK-${Date.now().toString().slice(-8)}`
       const hasAuthAccount = Boolean(editing?.authUid)
       if (!hasAuthAccount && password.length < 6) {
@@ -358,6 +370,7 @@ function WorkersManagement() {
         name: workerName,
         loginEmail,
         authUid,
+        pinHash,
         Status: status,
         status,
         ...(auth?.currentUser ? { ownerUid: auth.currentUser.uid } : {}),
@@ -372,6 +385,7 @@ function WorkersManagement() {
         loginEmail,
         status,
         loginReady: true,
+        pinReady: true,
         updatedAt: serverTimestamp()
       }, { merge: true })
       batch.set(doc(db, 'users', authUid), {
@@ -449,6 +463,7 @@ function WorkersManagement() {
         loginEmail,
         status: nextStatus,
         loginReady: Boolean(authUid),
+        pinReady: Boolean(worker.pinHash),
         updatedAt: serverTimestamp()
       }, { merge: true })
       if (authUid) {
@@ -474,7 +489,7 @@ function WorkersManagement() {
       <div className="page-head"><div><p className="eyebrow">OWNER DASHBOARD</p><h1>Workers</h1></div>
         <button className="primary compact" onClick={() => {
           setEditing(null)
-          setValues({ Status: 'Active' })
+          setValues({ 'Worker Name': '', 'Worker Password': '', 'Worker PIN': '' })
           setShowWorkerPassword(false)
           setOpen(true)
           setError('')
@@ -497,6 +512,11 @@ function WorkersManagement() {
             </span>
           </label>
           : <p className="muted">Password reset for this account: {String(editing.loginEmail ?? workerLoginEmail(workerProfileId(editing)))} in Firebase Authentication.</p>}
+        <label>4-Digit PIN
+          <input required type="password" inputMode="numeric" pattern="[0-9]{4}" maxLength={4} minLength={4}
+            autoComplete="new-password" value={values['Worker PIN'] ?? ''}
+            onChange={(event) => setValues({ ...values, 'Worker PIN': event.target.value.replace(/\D/g, '').slice(0, 4) })} />
+        </label>
         <div className="form-actions"><button type="button" className="secondary" onClick={() => setOpen(false)}>Cancel</button>
           <button className="primary compact" disabled={saving}>{saving ? 'Saving…' : editing ? 'Update Worker' : 'Save Worker'}</button>
         </div>
@@ -508,6 +528,7 @@ function WorkersManagement() {
           <div><small>Login Email</small><strong>{worker.authUid ? String(worker.loginEmail ?? workerLoginEmail(workerProfileId(worker))) : 'Not configured'}</strong></div>
           <div><small>Worker ID</small><strong>{workerProfileId(worker)}</strong></div>
           <div><small>Status</small><strong>{workerProfileStatus(worker)}</strong></div>
+          <div><small>PIN</small><strong className={worker.pinHash ? 'worker-pin-set' : 'worker-pin-missing'}>{worker.pinHash ? 'PIN Set' : 'PIN Not Set'}</strong></div>
           <div className="record-actions"><button type="button" className="secondary compact" onClick={() => beginEdit(worker)}><Pencil size={16} /> Edit / View</button>
             <button type="button" className="secondary compact" onClick={() => { void toggleStatus(worker) }}>
               {workerProfileStatus(worker) === 'Active' ? 'Deactivate' : 'Activate'}
@@ -3196,7 +3217,7 @@ function WorkerPicker({ onLogin, onBack }: {
         <img className="brand-logo auth-logo" src="/logo.png" alt="FuelTrack" />
         <p className="eyebrow">WORKER MODE</p>
         <h1>Select your profile</h1>
-        <p className="muted">Choose your profile, then enter your password to open the Worker Dashboard.</p>
+        <p className="muted">Choose your profile, sign in with your Firebase password, then enter your 4-digit PIN.</p>
         {loading && <div className="empty compact-empty"><div className="spinner" />Loading workers…</div>}
         {!loading && error && <div className="error">{error}</div>}
         {!loading && !error && workers.length === 0 && <div className="empty compact-empty">No workers have been added yet.</div>}
@@ -3248,6 +3269,75 @@ function WorkerPicker({ onLogin, onBack }: {
             </div>
           </form>}
       </div>}
+    </main>
+  )
+}
+
+function WorkerPinGate({ worker, pinHash, onUnlock, onExit }: {
+  worker: ActiveWorker
+  pinHash: string
+  onUnlock: () => void
+  onExit: () => void
+}) {
+  const [pin, setPin] = useState('')
+  const [error, setError] = useState('')
+  const [checking, setChecking] = useState(false)
+
+  const unlock = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!/^\d{4}$/.test(pin)) {
+      setError('Enter your 4-digit PIN.')
+      return
+    }
+    setChecking(true)
+    setError('')
+    try {
+      const enteredHash = await hashWorkerPin(pin)
+      if (enteredHash !== pinHash) {
+        setPin('')
+        setError('Incorrect 4-digit PIN. Please try again.')
+        return
+      }
+      onUnlock()
+    } catch (e: unknown) {
+      setError(errorMessage(e))
+    } finally {
+      setChecking(false)
+    }
+  }
+
+  if (!pinHash) {
+    return (
+      <main className="auth-page">
+        <section className="auth-card worker-pin-card">
+          <img className="brand-logo auth-logo" src="/logo.png" alt="FuelTrack" />
+          <p className="eyebrow">WORKER PIN LOCK</p>
+          <h1>PIN not set</h1>
+          <p className="error">PIN not set. Please ask the Owner to set your 4-digit PIN.</p>
+          <button className="primary" type="button" onClick={onExit}>Sign out</button>
+        </section>
+      </main>
+    )
+  }
+
+  return (
+    <main className="auth-page">
+      <form className="auth-card worker-pin-card" onSubmit={(event) => { void unlock(event) }}>
+        <img className="brand-logo auth-logo" src="/logo.png" alt="FuelTrack" />
+        <p className="eyebrow">WORKER PIN LOCK</p>
+        <h1>Enter 4-Digit PIN for {worker.name}</h1>
+        <p className="muted">Your Firebase account is signed in. Enter your PIN to open your worker dashboard.</p>
+        <label>4-Digit PIN
+          <input required type="password" inputMode="numeric" pattern="[0-9]{4}" maxLength={4} minLength={4}
+            autoComplete="current-password" value={pin}
+            onChange={(event) => setPin(event.target.value.replace(/\D/g, '').slice(0, 4))} />
+        </label>
+        {error && <div className="error">{error}</div>}
+        <button className="primary" type="submit" disabled={checking || pin.length !== 4}>
+          {checking ? 'Checking…' : 'Unlock'}
+        </button>
+        <button className="secondary worker-pin-exit" type="button" onClick={onExit}>Sign out</button>
+      </form>
     </main>
   )
 }
@@ -3370,6 +3460,8 @@ function AppShell({ role, activeWorker, onExit, onLogout, sessionError }: {
 export default function App() {
   const [role, setRole] = useState<Role | null>(null)
   const [activeWorker, setActiveWorker] = useState<ActiveWorker | null>(null)
+  const [pendingWorker, setPendingWorker] = useState<ActiveWorker | null>(null)
+  const [pendingWorkerPinHash, setPendingWorkerPinHash] = useState('')
   const [loginOpen, setLoginOpen] = useState(false)
   const [workerPickerOpen, setWorkerPickerOpen] = useState(false)
   const [showLanding, setShowLanding] = useState(true)
@@ -3391,6 +3483,8 @@ export default function App() {
           if (active && currentValidation === validationId) {
             setRole(null)
             setActiveWorker(null)
+            setPendingWorker(null)
+            setPendingWorkerPinHash('')
             setShowLanding(true)
             setAuthReady(true)
           }
@@ -3412,8 +3506,10 @@ export default function App() {
               throw new Error('This worker profile is inactive or not linked to this Firebase account.')
             }
             if (active && currentValidation === validationId) {
-              setRole('WORKER')
-              setActiveWorker({ name: workerProfileName(workerProfile), workerId })
+              setRole(null)
+              setActiveWorker(null)
+              setPendingWorker({ name: workerProfileName(workerProfile), workerId })
+              setPendingWorkerPinHash(String(workerProfile.pinHash ?? ''))
               setShowLanding(false)
               setWorkerPickerOpen(false)
               setAccessError('')
@@ -3432,6 +3528,8 @@ export default function App() {
           if (active && currentValidation === validationId) {
             setRole('ADMIN')
             setActiveWorker(null)
+            setPendingWorker(null)
+            setPendingWorkerPinHash('')
             setShowLanding(false)
             setAccessError('')
           }
@@ -3445,6 +3543,8 @@ export default function App() {
           if (active && currentValidation === validationId) {
             setRole(null)
             setActiveWorker(null)
+            setPendingWorker(null)
+            setPendingWorkerPinHash('')
             setShowLanding(true)
             setAccessError(`Could not verify the signed-in account: ${errorMessage(error)}${logoutFailure}`)
           }
@@ -3479,8 +3579,10 @@ export default function App() {
       if (!profile || workerProfileStatus(profile) !== 'Active') {
         throw new Error('This worker profile is inactive or not linked to this Firebase account.')
       }
-      setActiveWorker({ name: workerProfileName(profile), workerId: worker.workerId })
-      setRole('WORKER')
+      setRole(null)
+      setActiveWorker(null)
+      setPendingWorker({ name: workerProfileName(profile), workerId: worker.workerId })
+      setPendingWorkerPinHash(String(profile.pinHash ?? ''))
       setWorkerPickerOpen(false)
       setShowLanding(false)
       setAccessError('')
@@ -3500,6 +3602,8 @@ export default function App() {
       await logout()
       setRole(null)
       setActiveWorker(null)
+      setPendingWorker(null)
+      setPendingWorkerPinHash('')
       setShowLanding(true)
       setLoginOpen(false)
       setWorkerPickerOpen(false)
@@ -3517,6 +3621,18 @@ export default function App() {
     setShowLanding(false)
     setAccessError('')
   }} onBack={() => setLoginOpen(false)} />
+  if (pendingWorker) return <WorkerPinGate
+    worker={pendingWorker}
+    pinHash={pendingWorkerPinHash}
+    onUnlock={() => {
+      setActiveWorker(pendingWorker)
+      setRole('WORKER')
+      setPendingWorker(null)
+      setPendingWorkerPinHash('')
+      setShowLanding(false)
+    }}
+    onExit={() => { void signOutOwner() }}
+  />
   if (workerPickerOpen) {
     return <WorkerPicker
       onLogin={loginWorker}
