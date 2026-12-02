@@ -830,6 +830,96 @@ function recordDateLabel(record: FirestoreRecord, ...keys: string[]) {
   return milliseconds ? new Date(milliseconds).toLocaleString() : '—'
 }
 
+type TankerVehicleGroup = {
+  key: string
+  lorryName: string
+  lorryNumber: string
+  entries: FirestoreRecord[]
+  totalLitres: number
+  totalAmount: number
+}
+
+function groupTankerEntries(entries: FirestoreRecord[]): TankerVehicleGroup[] {
+  const groups = new Map<string, TankerVehicleGroup>()
+  entries.forEach((record) => {
+    const lorryName = String(record.lorryName ?? record.name ?? 'Unknown Lorry').trim() || 'Unknown Lorry'
+    const lorryNumber = String(record.lorryNumber ?? record.number ?? '').trim()
+    const lorryId = String(record.lorryId ?? '').trim()
+    const key = lorryId
+      ? `id:${lorryId}`
+      : `name:${lorryName.toLocaleLowerCase()}|number:${lorryNumber.toLocaleLowerCase()}`
+    const group = groups.get(key) ?? {
+      key,
+      lorryName,
+      lorryNumber,
+      entries: [],
+      totalLitres: 0,
+      totalAmount: 0
+    }
+    group.entries.push(record)
+    group.totalLitres += recordNumber(record, 'litres', 'Litres')
+    group.totalAmount = rupees(group.totalAmount + recordAmount(record))
+    groups.set(key, group)
+  })
+  return Array.from(groups.values())
+    .map((group) => ({
+      ...group,
+      entries: group.entries.sort((a, b) =>
+        timestampValue(a.createdAt ?? a.timestamp) - timestampValue(b.createdAt ?? b.timestamp)
+      )
+    }))
+    .sort((a, b) => a.lorryName.localeCompare(b.lorryName))
+}
+
+function formatTankerLitres(value: number) {
+  return new Intl.NumberFormat('en-IN', { maximumFractionDigits: 3 }).format(value)
+}
+
+function TankerVehicleBreakdown({ entries, emptyMessage = 'No tanker deliveries recorded.' }: {
+  entries: FirestoreRecord[]
+  emptyMessage?: string
+}) {
+  const vehicles = groupTankerEntries(entries)
+  const totalLitres = entries.reduce((sum, record) => sum + recordNumber(record, 'litres', 'Litres'), 0)
+  const totalAmount = rupees(entries.reduce((sum, record) => sum + recordAmount(record), 0))
+  const litreExpression = entries.length
+    ? entries.map((record) => formatTankerLitres(recordNumber(record, 'litres', 'Litres'))).join(' + ')
+    : '0'
+
+  return (
+    <div className="tanker-breakdown">
+      {vehicles.length === 0 ? <p className="tanker-empty">{emptyMessage}</p> :
+        vehicles.map((vehicle) => {
+          const litreExpression = vehicle.entries
+            .map((record) => formatTankerLitres(recordNumber(record, 'litres', 'Litres')))
+            .join(' + ')
+          return <article className="tanker-vehicle-card" key={vehicle.key}>
+            <h4>{vehicle.lorryName}{vehicle.lorryNumber ? ` · ${vehicle.lorryNumber}` : ''}</h4>
+            <ol className="tanker-entry-list">
+              {vehicle.entries.map((record, index) => <li key={record.id}>
+                <div>
+                  <strong>Entry {index + 1}: {formatTankerLitres(recordNumber(record, 'litres', 'Litres'))} L</strong>
+                  <small>{String(record.fuelType ?? 'Fuel')} · ₹{recordNumber(record, 'ratePerLitre', 'fuelPrice').toFixed(2)}/L</small>
+                  <small>{recordDateLabel(record, 'createdAt', 'timestamp')}</small>
+                </div>
+                <strong>₹{recordAmount(record).toFixed(2)}</strong>
+              </li>)}
+            </ol>
+            <footer className="tanker-vehicle-footer">
+              <span><small>Total Litres</small><strong>{litreExpression} = {formatTankerLitres(vehicle.totalLitres)} Litres</strong></span>
+              <span><small>Total Amount</small><strong>₹{vehicle.totalAmount.toFixed(2)}</strong></span>
+            </footer>
+          </article>
+        })}
+      <div className="tanker-grand-total">
+        <strong>All Tankers Grand Total</strong>
+        <span>Total Litres: {litreExpression} = {formatTankerLitres(totalLitres)} Litres</span>
+        <span>Total Amount: ₹{totalAmount.toFixed(2)}</span>
+      </div>
+    </div>
+  )
+}
+
 function fuelTypeFromValue(value: unknown): FuelType | null {
   if (typeof value !== 'string') return null
   return fuelTypes.find((fuelType) => fuelType.toLowerCase() === value.trim().toLowerCase()) ?? null
@@ -1408,8 +1498,6 @@ async function exportShiftPdf(report: ShiftReportSnapshot, details: {
   const sections: Array<[string, FirestoreRecord[], (record: FirestoreRecord) => string]> = [
     ['Pump Readings', report.pumpReadings, (record) =>
       `${String(record.pumpName ?? record.pump ?? 'Pump')}: Opening ${recordNumber(record, 'openingReading', 'opening')}, Closing ${recordNumber(record, 'closingReading', 'closing')}, Total ${recordNumber(record, 'totalLitres').toFixed(3)} L, Deduction ${recordNumber(record, 'deductionLitres')} L, Net ${recordNumber(record, 'netLitres').toFixed(3)} L, Fuel ${recordNumber(record, 'fuelPrice').toFixed(2)}, Sales INR ${recordAmount(record).toFixed(2)}`],
-    ['Tanker Details', report.tankerEntries, (record) =>
-      `${String(record.lorryName ?? 'Lorry')} ${String(record.lorryNumber ?? '')} | ${String(record.fuelType ?? '')} | ${recordNumber(record, 'litres')} L | INR ${recordAmount(record).toFixed(2)}`],
     ['Expenses', report.expenses, (record) =>
       `${String(record.Category ?? record.category ?? 'Expense')} | INR ${recordAmount(record).toFixed(2)} | ${String(record.Description ?? '')}`],
     ['Duty Payments', report.dutyPayments, (record) =>
@@ -1424,6 +1512,22 @@ async function exportShiftPdf(report: ShiftReportSnapshot, details: {
     if (records.length === 0) write('No entries')
     records.forEach((record) => write(format(record)))
   })
+  write('Tanker / Lorry Vehicle Breakdown', true)
+  const tankerGroups = groupTankerEntries(report.tankerEntries)
+  if (tankerGroups.length === 0) write('No entries')
+  tankerGroups.forEach((vehicle) => {
+    write(`${vehicle.lorryName}${vehicle.lorryNumber ? ` / ${vehicle.lorryNumber}` : ''}`, true)
+    vehicle.entries.forEach((record, index) => write(
+      `Entry ${index + 1}: ${formatTankerLitres(recordNumber(record, 'litres', 'Litres'))} L | ${String(record.fuelType ?? 'Fuel')} | INR ${recordAmount(record).toFixed(2)} | ${recordDateLabel(record, 'createdAt', 'timestamp')}`
+    ))
+    const litreExpression = vehicle.entries
+      .map((record) => formatTankerLitres(recordNumber(record, 'litres', 'Litres')))
+      .join(' + ')
+    write(`Vehicle Summary: ${litreExpression} = ${formatTankerLitres(vehicle.totalLitres)} L | INR ${vehicle.totalAmount.toFixed(2)}`)
+  })
+  const allTankerLitres = report.tankerEntries.reduce((sum, record) => sum + recordNumber(record, 'litres', 'Litres'), 0)
+  const allTankerAmount = rupees(report.tankerEntries.reduce((sum, record) => sum + recordAmount(record), 0))
+  write(`All Tankers Grand Total: ${formatTankerLitres(allTankerLitres)} L | INR ${allTankerAmount.toFixed(2)}`, true)
   write('Cash Denomination', true)
   const latestCash = report.cashEntries[0]
   const denominations = typeof latestCash?.denominations === 'object' && latestCash.denominations !== null
@@ -1445,7 +1549,7 @@ async function exportShiftPdf(report: ShiftReportSnapshot, details: {
   pdf.save(`FuelTrack-shift-${details.shiftId}.pdf`)
 }
 
-function ShiftReportReceipt({ report, workerName, workerId, shiftId, shiftDate, bunkName, reportId, status }: {
+function ShiftReportReceipt({ report, workerName, workerId, shiftId, shiftDate, bunkName, reportId, status, includeTankerBreakdown = true }: {
   report: ShiftReportSnapshot
   workerName: string
   workerId: string
@@ -1454,6 +1558,7 @@ function ShiftReportReceipt({ report, workerName, workerId, shiftId, shiftDate, 
   bunkName: string
   reportId: string
   status: string
+  includeTankerBreakdown?: boolean
 }) {
   const totalDeductions = rupees(report.totals.expenses + report.totals.dutyPayments)
   const cashReconciliationResult = cashReconciliation(report.totals.cashCounted, report.totals.expectedCash)
@@ -1477,9 +1582,6 @@ function ShiftReportReceipt({ report, workerName, workerId, shiftId, shiftDate, 
   )
   const pumpLines = report.pumpReadings.map((record) =>
     `${String(record.pumpName ?? record.pump ?? 'Pump')} | ${recordNumber(record, 'openingReading', 'opening')} → ${recordNumber(record, 'closingReading', 'closing')} | Total ${recordNumber(record, 'totalLitres').toFixed(3)} L | Deduction ${recordNumber(record, 'deductionLitres')} L | Net ${recordNumber(record, 'netLitres', 'litres').toFixed(3)} L × ₹${recordNumber(record, 'fuelPrice', 'ratePerLitre').toFixed(2)} = ₹${recordAmount(record).toFixed(2)}`
-  )
-  const tankerLines = report.tankerEntries.map((record) =>
-    `${String(record.lorryName ?? 'Lorry')}${record.lorryNumber ? ` / ${String(record.lorryNumber)}` : ''} | ${String(record.fuelType ?? '—')} | ${recordNumber(record, 'litres').toFixed(3)} L × ₹${recordNumber(record, 'ratePerLitre', 'fuelPrice').toFixed(2)} = ₹${recordAmount(record).toFixed(2)}`
   )
   const oilLines = report.oilSales.map((record) =>
     `${String(record['Oil Name'] ?? record.itemName ?? 'Oil item')} ${String(record.Brand ?? '')} | ${recordNumber(record, 'Number of Bottles Sold', 'Quantity Sold')} bottles × ₹${recordNumber(record, 'Price per Bottle', 'Price Per Litre', 'price').toFixed(2)} = ₹${recordAmount(record).toFixed(2)}`
@@ -1509,7 +1611,10 @@ function ShiftReportReceipt({ report, workerName, workerId, shiftId, shiftDate, 
       </div>
       <div className="receipt-sections">
         {lineSection('Pump Sales', pumpLines, report.totals.pumpSales)}
-        {lineSection('Tanker Entries', tankerLines, report.totals.tankerAmount, 'Tanker Amount')}
+        {includeTankerBreakdown && <section className="receipt-section">
+          <h3>Tanker / Lorry Breakdown</h3>
+          <TankerVehicleBreakdown entries={report.tankerEntries} />
+        </section>}
         {lineSection('Oil Sales', oilLines, report.totals.oilSales)}
         {lineSection('Distilled Water Sales', waterLines, report.totals.waterSales, 'Water Sales')}
         {lineSection('Expenses', expenseLines, report.totals.expenses)}
@@ -1624,8 +1729,15 @@ function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: Active
       ['paymentRecords', 'worker_payments']
     ] as const
     const entries = await Promise.all(collections.map(async ([key, collectionName]) => {
-      const rows = await listRecords(collectionName, workerFilter)
+      const rows = await listRecords(
+        collectionName,
+        workerFilter,
+        key === 'tankerEntries' ? currentShift.id : undefined
+      )
       return [key, rows.filter((record) => {
+        if (key === 'tankerEntries') {
+          return record.shiftId === currentShift.id && record.workerId === activeWorker?.workerId
+        }
         const recordedAt = timestampValue(record.createdAt ?? record.timestamp)
         if (record.shiftId) return record.shiftId === currentShift.id
         return recordedAt >= shiftStart && recordedAt <= Date.now()
@@ -1888,6 +2000,7 @@ function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: Active
                   ? 'Balanced'
                   : `${report.totals.reconciliationDifference > 0 ? 'Excess' : 'Shortage'} ₹${Math.abs(report.totals.reconciliationDifference).toFixed(2)}`}</strong></div>
               </div>
+              <TankerVehicleBreakdown entries={report.tankerEntries} emptyMessage="No tanker entries are recorded for this shift." />
               {isEditing && editDraft && <form className="form-card shift-edit-form no-print" onSubmit={(event) => {
                 event.preventDefault()
                 void saveHistoryChanges(shift)
@@ -2045,6 +2158,7 @@ function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: Active
                   bunkName={bunkName}
                   reportId={reportId}
                   status={shiftStatus}
+                  includeTankerBreakdown={false}
                 />
               </div>
               <div className="history-actions no-print">
@@ -2198,6 +2312,7 @@ function Dashboard({ role, activeWorker }: { role: Role; activeWorker: ActiveWor
     createdAt: record.shiftStartTime ?? record.submittedAt ?? record.createdAt
   }))
   const todaysApprovedTotals = todaysApproved.map((record) => shiftReportFromApproval(record).totals)
+  const todaysApprovedTankerEntries = todaysApproved.flatMap((record) => reportRows(record.tankerEntries))
   const cards = isWorker
     ? [['Shift Status', activeShift ? 'In Progress' : 'Not Started'], ['Today’s Sales', '₹0'], ['Pending Corrections', '0'], ['Notifications', '0']]
     : [
@@ -2284,6 +2399,10 @@ function Dashboard({ role, activeWorker }: { role: Role; activeWorker: ActiveWor
         {isWorker && activeWorker && <p className="muted">Worker ID: {activeWorker.workerId}</p>}
       </div><button className="icon-button" aria-label="Notifications"><Bell /></button></div>
       <div className="stats-grid">{cards.map(([label, value]) => <article className="stat" key={label}><span>{label}</span><strong>{value}</strong></article>)}</div>
+      {!isWorker && <section className="panel">
+        <h2>Today's Approved Tanker Totals</h2>
+        <TankerVehicleBreakdown entries={todaysApprovedTankerEntries} emptyMessage="No approved tanker entries today." />
+      </section>}
       {isWorker
         ? <>
           {error && <div className="error">{error}</div>}
@@ -2466,6 +2585,7 @@ function PumpReading({ role, activeWorker }: { role: Role; activeWorker: ActiveW
 }
 
 function TankerEntry({ role, activeWorker }: { role: Role; activeWorker: ActiveWorker | null }) {
+  const [lorryId, setLorryId] = useState('')
   const [lorryName, setLorryName] = useState('')
   const [lorryNumber, setLorryNumber] = useState('')
   const [fuelType, setFuelType] = useState<FuelType>('Diesel')
@@ -2489,9 +2609,11 @@ function TankerEntry({ role, activeWorker }: { role: Role; activeWorker: ActiveW
   const fetchEntries = useCallback(async () => {
     const workerFilter = role === 'WORKER' ? workerRecordFilter(activeWorker) : undefined
     if (role === 'WORKER' && !workerFilter) throw new Error('The approved worker session is unavailable')
-    const records = await listRecords('tanker_entries', workerFilter)
-    if (role === 'WORKER') return activeShift
-      ? records.filter((record) => record.shiftId === activeShift.id).sort((a, b) => timestampValue(b.createdAt ?? b.timestamp) - timestampValue(a.createdAt ?? a.timestamp))
+    if (role === 'WORKER' && !activeShift) return []
+    const records = await listRecords('tanker_entries', workerFilter, role === 'WORKER' ? activeShift?.id : undefined)
+    if (role === 'WORKER') return activeShift && activeWorker
+      ? records.filter((record) => record.shiftId === activeShift.id && record.workerId === activeWorker.workerId)
+        .sort((a, b) => timestampValue(b.createdAt ?? b.timestamp) - timestampValue(a.createdAt ?? a.timestamp))
       : []
     return records.sort((a, b) => timestampValue(b.createdAt ?? b.timestamp) - timestampValue(a.createdAt ?? a.timestamp)).slice(0, 20)
   }, [role, activeWorker, activeShift])
@@ -2534,10 +2656,12 @@ function TankerEntry({ role, activeWorker }: { role: Role; activeWorker: ActiveW
     setSaving(true)
     try {
       if (role === 'WORKER' && !activeShift) throw new Error('Start a new shift before adding tanker entries')
-      if (!lorryName) throw new Error('Select a company lorry')
+      if (role === 'WORKER' && !activeWorker?.workerId) throw new Error('The selected worker profile is unavailable')
+      if (!lorryId || !lorryName) throw new Error('Select a company lorry')
       if (!price.trim() || !Number.isFinite(numericPrice) || numericPrice < 0) throw new Error('Enter a valid price per litre')
       if (!Number.isFinite(numericLitres) || numericLitres <= 0) throw new Error('Enter a valid number of litres')
       await createRecord('tanker_entries', {
+        lorryId,
         lorryName,
         lorryNumber,
         fuelType,
@@ -2566,19 +2690,26 @@ function TankerEntry({ role, activeWorker }: { role: Role; activeWorker: ActiveW
     <section className="page">
       <div className="page-head"><div><p className="eyebrow">TANKER / COMPANY LORRY CREDIT</p><h1>Record Fuel Delivery</h1></div></div>
       <section className="panel">
-        <div className="page-head"><h2>Company Lorry</h2>
+        <div className="page-head"><h2>All Tanker Lorries List</h2>
           {role === 'ADMIN' && <NavLink className="secondary compact lorry-manage-link" to="/lorries">Manage Lorries</NavLink>}
         </div>
-        {lorries.length > 0 && <div className="lorry-options">
+        {loading && lorries.length === 0 ? <div className="muted">Loading lorries…</div> :
+          lorries.length === 0 ? <div className="empty compact-empty">No company lorries have been added yet.</div> :
+          <div className="lorry-card-list">
           {lorries.map((record) => {
             const name = String(record.lorryName ?? record.name ?? '')
             const number = String(record.lorryNumber ?? record.number ?? '')
-            return <button type="button" className={`secondary compact${lorryName === name && lorryNumber === number ? ' active' : ''}`} key={record.id} onClick={() => {
+            const selected = lorryId === record.id
+            return <button type="button" className={`lorry-card${selected ? ' active' : ''}`} key={record.id} aria-pressed={selected} onClick={() => {
+              setLorryId(record.id)
               setLorryName(name)
               setLorryNumber(number)
-            }}>{name}{number ? ` · ${number}` : ''}</button>
+            }}>
+              <strong>{name || 'Unnamed lorry'}</strong>
+              <small>{number || 'Vehicle number not set'}</small>
+            </button>
           })}
-        </div>}
+          </div>}
         {!lorryName && <small className="muted">Tap a saved lorry name/number above.</small>}
       </section>
       <form className="form-card" onSubmit={saveEntry}>
@@ -2599,15 +2730,7 @@ function TankerEntry({ role, activeWorker }: { role: Role; activeWorker: ActiveW
       <section className="panel">
         <h2>Current Shift Tanker Entries</h2>
         {loading ? <div className="empty compact-empty"><div className="spinner" />Loading entries…</div> :
-          entries.length === 0 ? <div className="empty compact-empty">No tanker entries yet.</div> :
-          <div className="record-list">{entries.map((record) => <article className="record" key={record.id}>
-            <div><small>Company Lorry</small><strong>{String(record.lorryName ?? '—')}{record.lorryNumber ? ` · ${String(record.lorryNumber)}` : ''}</strong></div>
-            <div><small>Fuel Type</small><strong>{String(record.fuelType ?? '—')}</strong></div>
-            <div><small>Litres</small><strong>{String(record.litres ?? '—')} L</strong></div>
-            <div><small>Rate Per Litre</small><strong>₹{Number(record.ratePerLitre ?? 0).toFixed(2)}</strong></div>
-            <div><small>Total Amount</small><strong>₹{Number(record.totalAmount ?? 0).toFixed(2)}</strong></div>
-            <div><small>Worker</small><strong>{String(record.workerName ?? '—')} · {String(record.workerId ?? '—')}</strong></div>
-          </article>)}</div>}
+          <TankerVehicleBreakdown entries={entries} emptyMessage="No tanker entries yet for this shift." />}
       </section>
     </section>
   )

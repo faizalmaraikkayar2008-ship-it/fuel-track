@@ -13,15 +13,17 @@ export async function updateRecord(collectionName: string, recordId: string, dat
   return updateDoc(doc(db, collectionName, recordId), { ...data, updatedAt: serverTimestamp() })
 }
 
-export async function listRecords(collectionName: string, worker?: { workerId: string }) {
+export async function listRecords(collectionName: string, worker?: { workerId: string }, shiftId?: string) {
   if (!db) throw new Error('Firebase is not configured')
   const ref = collection(db, collectionName)
-  const snapshot = worker
-    ? await getDocs(query(
-      ref,
-      where('workerId', '==', worker.workerId)
-    ))
-    : await getDocs(ref)
+  const recordsQuery = worker && shiftId
+    ? query(ref, where('workerId', '==', worker.workerId), where('shiftId', '==', shiftId))
+    : worker
+      ? query(ref, where('workerId', '==', worker.workerId))
+      : shiftId
+        ? query(ref, where('shiftId', '==', shiftId))
+        : ref
+  const snapshot = await getDocs(recordsQuery)
   return snapshot.docs.map((item) => ({ id: item.id, ...item.data() })) as FirestoreRecord[]
 }
 

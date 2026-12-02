@@ -82,6 +82,22 @@ input:focus,select:focus { border-color:#315d91; box-shadow:0 0 0 3px rgba(49,93
 .field-grid { display:grid;grid-template-columns:1fr 1fr;gap:12px; }.check { flex-direction:row;align-items:center; }.check input { width:18px;height:18px; }
 .calculation { display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:10px 0 16px; }.calculation div { background:#edf2f7;border-radius:14px;padding:16px;display:flex;flex-direction:column; }.calculation strong { color:#10233f;font-size:1.25rem;margin-top:6px; }
 .lorry-options { display:flex;flex-wrap:wrap;gap:8px;margin:12px 0; }.lorry-options .active { background:#10233f;color:#fff; }
+.lorry-card-list { display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px;margin:12px 0; }
+.lorry-card { min-width:0;min-height:76px;display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:5px;padding:12px 14px;border:1px solid #dfe5ec;border-radius:14px;background:#fff;color:#10233f;text-align:left; }
+.lorry-card:hover { border-color:#315d91;box-shadow:0 6px 16px rgba(28,45,73,.08); }
+.lorry-card.active { border-color:#10233f;background:#10233f;color:#fff; }
+.lorry-card strong { overflow-wrap:anywhere; }.lorry-card small { color:#7b8797; }.lorry-card.active small { color:#d5dfeb; }
+.tanker-breakdown { display:grid;gap:10px; }
+.tanker-vehicle-card { min-width:0;overflow:hidden;border:1px solid #dfe5ec;border-radius:14px;background:#fff; }
+.tanker-vehicle-card h4 { margin:0;padding:12px 14px;background:#edf2f7;color:#10233f;font-size:.98rem; }
+.tanker-entry-list { list-style:none;margin:0;padding:0; }
+.tanker-entry-list li { display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px;padding:11px 14px;border-top:1px solid #edf0f4; }
+.tanker-entry-list li > div { min-width:0;display:grid;gap:3px; }
+.tanker-entry-list li strong { color:#10233f; }.tanker-entry-list small { color:#758297;font-size:.78rem;overflow-wrap:anywhere; }
+.tanker-vehicle-footer { display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:12px;padding:12px 14px;background:#f7f9fb;border-top:1px solid #e4e8ed; }
+.tanker-vehicle-footer span { min-width:0;display:grid;gap:4px; }.tanker-vehicle-footer small { color:#758297;font-size:.75rem; }.tanker-vehicle-footer strong { color:#10233f;overflow-wrap:anywhere;font-size:.86rem; }
+.tanker-grand-total { display:grid;gap:5px;padding:14px 16px;border-radius:14px;background:#10233f;color:#fff; }
+.tanker-grand-total strong { color:#fff;font-size:1rem; }.tanker-grand-total span { color:#edf2f7;font-size:.86rem;overflow-wrap:anywhere; }
 .lorry-form { display:flex;align-items:flex-end;gap:12px; }.lorry-form label { flex:1; }.lorry-form button { margin-bottom:14px; }
 .record-list { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:16px; }.record { background:#fff;border:1px solid #e4e8ed;border-radius:16px;padding:16px;display:grid;grid-template-columns:repeat(2,1fr);gap:14px; }.record div { display:flex;flex-direction:column; }.record small { color:#8a96a6; }.record strong { color:#10233f;margin-top:4px; }
 .approval-list { display:grid;gap:14px; }.approval-details { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-top:18px; }.approval-details > div { background:#fafbfd;border:1px solid #e4e8ed;border-radius:14px;padding:14px; }.approval-details ul { margin:8px 0 0;padding-left:20px;color:#526176;font-size:.86rem; }.approval-actions { display:grid;grid-template-columns:1fr auto;align-items:end;gap:12px;margin-top:18px; }.approval-actions label { margin:0; }.approval-actions > div { display:flex;gap:8px; }.approval-actions button { white-space:nowrap; }.shift-summary-link { display:block;text-align:center;text-decoration:none;padding-top:14px; }
@@ -158,6 +174,8 @@ input:focus,select:focus { border-color:#315d91; box-shadow:0 0 0 3px rgba(49,93
   .stats-grid { gap:14px; }
   .stat { min-height:104px;padding:18px;border-radius:20px; }
   .record-list,.denomination-list { gap:14px; }
+  .lorry-card-list { grid-template-columns:repeat(2,minmax(0,1fr));gap:8px; }
+  .tanker-entry-list li,.tanker-vehicle-footer { grid-template-columns:minmax(0,1fr); }
   .record { grid-template-columns:1fr;gap:12px;padding:18px;border-radius:18px; }
   .record-actions { flex-direction:column!important;gap:10px; }
   .record-actions button { width:100%;min-height:48px; }
