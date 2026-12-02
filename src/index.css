@@ -117,6 +117,24 @@ input:focus,select:focus { border-color:#315d91; box-shadow:0 0 0 3px rgba(49,93
 .pump-calculations { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:12px 0; }
 .pump-calculations div { display:flex;flex-direction:column;background:#edf2f7;border-radius:12px;padding:10px; }
 .pump-calculations span { color:#7b8797;font-size:.72rem; }.pump-calculations strong { color:#10233f;margin-top:4px; }
+.pump-summary-grid { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:16px 0 22px; }
+.pump-summary-card { min-width:0;min-height:94px;display:flex;flex-direction:column;justify-content:space-between;gap:12px;padding:16px;border:1px solid #e4e8ed;border-radius:16px;background:#fff;box-shadow:0 6px 20px rgba(28,45,73,.05); }
+.pump-summary-card span,.pump-litres-box span { color:#718096;font-size:.7rem;font-weight:800;letter-spacing:.07em; }
+.pump-summary-card strong { color:#10233f;font-size:1.35rem; }
+.pump-grand-summary { color:#fff;background:#14532d;border-color:#14532d; }.pump-grand-summary span,.pump-grand-summary strong { color:#fff; }
+.pump-sections { display:grid;gap:24px; }.pump-section > h2 { margin:0;color:#10233f;font-size:1.02rem;letter-spacing:.04em; }
+.pump-section .pump-grid { grid-template-columns:repeat(2,minmax(0,1fr));margin-top:12px; }
+.pump-card-heading { display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px; }
+.pump-card-heading h3 { margin:0;color:#10233f;font-size:1rem; }.pump-card-heading strong { color:#14532d;font-size:1.05rem;white-space:nowrap; }
+.pump-meter-grid,.pump-price-litres { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px; }
+.pump-meter-grid label,.pump-price-litres label { min-width:0;margin:8px 0;color:#637187;font-size:.69rem;font-weight:800;letter-spacing:.035em; }
+.pump-meter-grid input,.pump-price-litres input { margin-top:6px;padding:0 10px; }
+.pump-litres-box { min-width:0;min-height:72px;margin:8px 0;display:flex;flex-direction:column;justify-content:center;gap:3px;padding:10px;border:1px solid #cfe8d5;border-radius:12px;background:#effaf1; }
+.pump-litres-box strong { color:#14532d;font-size:1rem; }.pump-litres-box small { color:#51735a;font-size:.75rem; }
+.pump-testing-control { display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:8px;margin:8px 0 2px;padding:8px;border:1px solid #e5e9ef;border-radius:12px;background:#fafbfd; }
+.pump-testing-control span { color:#59677b;font-size:.74rem;font-weight:700;text-align:center; }.pump-testing-control.active { border-color:#f1d59d;background:#fff9eb; }
+.pump-testing-control .compact { min-height:38px;padding:0 10px;white-space:nowrap;font-size:.72rem; }
+.pump-autosave { color:#738094;font-size:.78rem;font-weight:700; }.pump-autosave.saved { color:#21824e; }.pump-autosave.error { color:#a52b2b; }
 .compact-total { margin:0;grid-template-columns:1fr auto; }.compact-total strong { grid-row:1/3; }
 .history-actions { display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:12px 0; }.history-account-collapsed { display:none; }
 .history-summary-grid { display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:12px 0; }
@@ -173,6 +191,7 @@ input:focus,select:focus { border-color:#315d91; box-shadow:0 0 0 3px rgba(49,93
   .login-grid,.field-grid,.calculation,.approval-details,.receipt-sections,.receipt-meta,
   .stats-grid,.record-list,.denomination-list,.fuel-price-grid,.payment-grid,.pump-grid,
   .pump-calculations,.history-summary-grid { grid-template-columns:minmax(0,1fr); }
+  .pump-section .pump-grid { grid-template-columns:minmax(0,1fr); }
   .login-grid { gap:14px;margin-top:28px; }
   .login-card { min-height:104px;padding:18px;border-radius:20px; }
   .stats-grid { gap:14px; }

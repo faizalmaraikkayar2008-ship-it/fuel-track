@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { BrowserRouter, NavLink, Route, Routes, useLocation } from 'react-router-dom'
 import { initializeApp, getApps } from 'firebase/app'
@@ -8,10 +8,10 @@ import {
 } from 'lucide-react'
 import {
   createUserWithEmailAndPassword, deleteUser, getAuth, inMemoryPersistence, setPersistence,
-  signInWithEmailAndPassword, signOut as signOutFirebase
+  signInWithEmailAndPassword, signOut as signOutFirebase, updatePassword
 } from 'firebase/auth'
-import type { User } from 'firebase/auth'
-import { collection, deleteDoc, doc, getDoc, getDocs, query, runTransaction, serverTimestamp, where, writeBatch } from 'firebase/firestore'
+import type { User, UserCredential } from 'firebase/auth'
+import { collection, deleteDoc, doc, getDoc, getDocs, query, runTransaction, serverTimestamp, setDoc, where, writeBatch } from 'firebase/firestore'
 import InteractiveFuelPump from './InteractiveFuelPump'
 import { auth, db, firebaseConfig, firebaseConfigured } from './lib/firebase'
 import { logout } from './lib/firebase-auth'
@@ -27,7 +27,7 @@ const cashDenominations = [500, 200, 100, 50, 20, 10, 5, 2, 1]
 const pumpNames = [
   'Petrol Pump 1', 'Petrol Pump 2', 'Petrol Pump 3', 'Petrol Pump 4',
   'Diesel Pump 1', 'Diesel Pump 2', 'Diesel Pump 3', 'Diesel Pump 4',
-  'Power Petrol Pump 1', 'Power Petrol Pump 2',
+  'Power Petrol Pump 1', 'Power Petrol Pump 2', 'Power Petrol Pump 3', 'Power Petrol Pump 4',
 ]
 
 const ownerNav = [
@@ -72,6 +72,11 @@ function localDateInputValue() {
 
 function workerLoginEmail(workerId: string) {
   return `${workerId.trim().toLowerCase()}@fueltrack.app`
+}
+
+function workerAuthPassword(pin: string) {
+  if (!/^\d{4}$/.test(pin)) throw new Error('PIN must contain exactly 4 digits')
+  return `FT-${pin}00`
 }
 
 async function hashWorkerPin(pin: string) {
@@ -239,6 +244,131 @@ function activeWorkerIdentity(role: Role, activeWorker: ActiveWorker | null) {
   return { uid: auth?.currentUser?.uid }
 }
 
+function pumpDraftStorageKey(workerId: string, shiftId: string) {
+  return `fueltrack:pump-draft:${encodeURIComponent(workerId)}:${encodeURIComponent(shiftId)}`
+}
+
+function pumpReadingDocumentId(workerId: string, shiftId: string, pump: string) {
+  return `pump_${encodeURIComponent(workerId)}_${encodeURIComponent(shiftId)}_${encodeURIComponent(pump)}`
+}
+
+function removePumpDraft(workerId: string, shiftId: string) {
+  try {
+    localStorage.removeItem(pumpDraftStorageKey(workerId, shiftId))
+    return ''
+  } catch (error: unknown) {
+    return errorMessage(error)
+  }
+}
+
+type PumpDraftValue = { opening: number; closing: number; price: number; testingLitres: number; updatedAt: number }
+type PumpDraft = { workerId: string; shiftId: string; pumps: Record<string, PumpDraftValue> }
+
+function parsePumpDraft(value: unknown, workerId: string, shiftId: string): PumpDraft | null {
+  if (typeof value !== 'object' || value === null) return null
+  const draft = value as Record<string, unknown>
+  if (draft.workerId !== workerId || draft.shiftId !== shiftId || typeof draft.pumps !== 'object' || draft.pumps === null) return null
+  const pumps: Record<string, PumpDraftValue> = {}
+  Object.entries(draft.pumps as Record<string, unknown>).forEach(([pump, raw]) => {
+    if (!pumpNames.includes(pump) || typeof raw !== 'object' || raw === null) return
+    const item = raw as Record<string, unknown>
+    const values = [item.opening, item.closing, item.price, item.testingLitres, item.updatedAt]
+    if (!values.every((part) => typeof part === 'number' && Number.isFinite(part))) return
+    pumps[pump] = {
+      opening: Math.max(0, item.opening as number),
+      closing: Math.max(0, item.closing as number),
+      price: Math.max(0, item.price as number),
+      testingLitres: Math.max(0, item.testingLitres as number),
+      updatedAt: item.updatedAt as number
+    }
+  })
+  return { workerId, shiftId, pumps }
+}
+
+function pumpReadingDraftData(worker: ActiveWorker, shift: FirestoreRecord, pump: string, value: PumpDraftValue) {
+  const fuelType = pumpFuelType(pump)
+  if (!fuelType) throw new Error(`Unknown pump: ${pump}`)
+  const grossLitres = Math.max(0, value.closing - value.opening)
+  const netLitres = Math.max(0, grossLitres - value.testingLitres)
+  const storedPrices = shift.fuelPriceSnapshot ?? shift.shiftPriceSnapshot
+  const priceSnapshot = typeof storedPrices === 'object' && storedPrices !== null
+    ? { ...(storedPrices as Record<string, unknown>) }
+    : {}
+  return {
+    pump,
+    pumpName: pump,
+    fuelType,
+    openingReading: value.opening,
+    closingReading: value.closing,
+    totalLitres: grossLitres,
+    fuelPrice: value.price,
+    deductionLitres: value.testingLitres,
+    deductionApplied: value.testingLitres > 0,
+    netLitres,
+    totalAmount: rupees(netLitres * value.price),
+    priceSnapshot,
+    shiftPriceSnapshot: priceSnapshot,
+    shiftId: shift.id,
+    timestamp: serverTimestamp(),
+    draftUpdatedAt: value.updatedAt,
+    status: 'active',
+    workerName: worker.name,
+    workerId: worker.workerId,
+    ...activeWorkerIdentity('WORKER', worker)
+  }
+}
+
+async function savePumpReadingDraft(
+  worker: ActiveWorker,
+  shift: FirestoreRecord,
+  pump: string,
+  value: PumpDraftValue,
+  existingRecords: FirestoreRecord[]
+) {
+  if (!db) throw new Error('Firebase is not configured')
+  const existing = existingRecords
+    .filter((record) => record.shiftId === shift.id
+      && record.workerId === worker.workerId
+      && String(record.pumpName ?? record.pump ?? '') === pump)
+    .sort((a, b) => Number(b.draftUpdatedAt ?? 0) - Number(a.draftUpdatedAt ?? 0)
+      || timestampValue(b.updatedAt ?? b.createdAt) - timestampValue(a.updatedAt ?? a.createdAt))[0]
+  const data = pumpReadingDraftData(worker, shift, pump, value)
+  const recordId = existing?.id ?? pumpReadingDocumentId(worker.workerId, shift.id, pump)
+  if (existing) {
+    await updateRecord('pump_readings', recordId, data)
+  } else {
+    await setDoc(doc(db, 'pump_readings', recordId), {
+      ...data,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    })
+  }
+  return { ...existing, ...data, id: recordId }
+}
+
+async function flushPumpDraftToFirestore(worker: ActiveWorker, shift: FirestoreRecord) {
+  if (!db) throw new Error('Firebase is not configured')
+  const raw = localStorage.getItem(pumpDraftStorageKey(worker.workerId, shift.id))
+  if (!raw) return
+  const draft = parsePumpDraft(JSON.parse(raw) as unknown, worker.workerId, shift.id)
+  if (!draft) throw new Error('The saved pump draft is invalid and could not be submitted.')
+  const records = await listRecords('pump_readings', { workerId: worker.workerId })
+  for (const [pump, value] of Object.entries(draft.pumps)) {
+    const serverVersion = records
+      .filter((record) => record.shiftId === shift.id && String(record.pumpName ?? record.pump ?? '') === pump)
+      .reduce((latest, record) => Math.max(
+        latest,
+        Number(record.draftUpdatedAt ?? timestampValue(record.updatedAt ?? record.createdAt))
+      ), 0)
+    if (value.updatedAt > serverVersion) {
+      const saved = await savePumpReadingDraft(worker, shift, pump, value, records)
+      const existingIndex = records.findIndex((record) => record.id === saved.id)
+      if (existingIndex < 0) records.push(saved)
+      else records[existingIndex] = saved
+    }
+  }
+}
+
 function workerProfileName(profile: FirestoreRecord) {
   return String(profile.workerName ?? profile['Worker Name'] ?? profile.name ?? '').trim()
 }
@@ -266,7 +396,8 @@ async function syncWorkerDirectory(profiles: FirestoreRecord[]) {
       loginEmail: String(profile.loginEmail ?? workerLoginEmail(workerId)),
       status: workerProfileStatus(profile),
       loginReady: Boolean(profile.authUid),
-      pinReady: Boolean(profile.pinHash)
+      pinReady: Boolean(profile.pinHash),
+      pinAuthMode: String(profile.pinAuthMode ?? 'legacy')
     })
   })
 
@@ -290,7 +421,6 @@ function WorkersManagement() {
   const [open, setOpen] = useState(false)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
-  const [showWorkerPassword, setShowWorkerPassword] = useState(false)
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
 
@@ -314,10 +444,9 @@ function WorkersManagement() {
     setEditing(worker)
     setValues({
       'Worker Name': workerProfileName(worker),
-      'Worker Password': '',
+      'Current PIN': '',
       'Worker PIN': ''
     })
-    setShowWorkerPassword(false)
     setOpen(true)
     setError('')
     setSuccess('')
@@ -328,18 +457,26 @@ function WorkersManagement() {
     setSaving(true)
     setError('')
     setSuccess('')
+    let secondaryAuth: ReturnType<typeof secondaryWorkerAuth> | null = null
+    let createdAuthUser: User | null = null
+    let rotatedAuthUser: User | null = null
+    let previousAuthPassword = ''
     try {
       if (!db) throw new Error('Firebase is not configured')
       const workerName = String(values['Worker Name'] ?? '').trim()
-      const password = values['Worker Password'] ?? ''
       const pin = values['Worker PIN'] ?? ''
+      const currentPin = values['Current PIN'] ?? ''
       if (!workerName) throw new Error('Worker Name is required')
       if (!/^\d{4}$/.test(pin)) throw new Error('PIN must contain exactly 4 digits')
       const pinHash = await hashWorkerPin(pin)
+      const derivedPassword = workerAuthPassword(pin)
       const workerId = editing ? workerProfileId(editing) : `WRK-${Date.now().toString().slice(-8)}`
-      const hasAuthAccount = Boolean(editing?.authUid)
-      if (!hasAuthAccount && password.length < 6) {
-        throw new Error('Worker Password must be at least 6 characters long')
+      const usesPinAuth = editing?.pinAuthMode === 'pin-derived-v1'
+      if (usesPinAuth) {
+        if (!/^\d{4}$/.test(currentPin)) throw new Error('Enter the current 4-digit PIN to confirm this change.')
+        if (await hashWorkerPin(currentPin) !== String(editing?.pinHash ?? '')) {
+          throw new Error('Current PIN is incorrect.')
+        }
       }
       if (!editing && workers.some((worker) => workerProfileId(worker).toLowerCase() === workerId.toLowerCase())) {
         throw new Error('A worker with this ID already exists. Please try again.')
@@ -348,17 +485,25 @@ function WorkersManagement() {
       const status = editing ? workerProfileStatus(editing) : 'Active'
       const loginEmail = workerLoginEmail(workerId)
       let authUid = String(editing?.authUid ?? '')
-      let secondaryAuth: ReturnType<typeof secondaryWorkerAuth> | null = null
-      let createdAuthUser: User | null = null
       if (!authUid) {
         secondaryAuth = secondaryWorkerAuth()
         await signOutFirebase(secondaryAuth)
         await setPersistence(secondaryAuth, inMemoryPersistence)
-        const credential = await createUserWithEmailAndPassword(secondaryAuth, loginEmail, password)
+        const credential = await createUserWithEmailAndPassword(secondaryAuth, loginEmail, derivedPassword)
         createdAuthUser = credential.user
         authUid = credential.user.uid
+      } else if (usesPinAuth) {
+        secondaryAuth = secondaryWorkerAuth()
+        await signOutFirebase(secondaryAuth)
+        await setPersistence(secondaryAuth, inMemoryPersistence)
+        const currentPassword = workerAuthPassword(currentPin)
+        const credential = await signInWithEmailAndPassword(secondaryAuth, loginEmail, currentPassword)
+        rotatedAuthUser = credential.user
+        previousAuthPassword = currentPassword
+        await updatePassword(credential.user, derivedPassword)
       }
 
+      const pinAuthMode = !editing?.authUid || usesPinAuth ? 'pin-derived-v1' : 'legacy'
       const profileRef = editing
         ? doc(db, 'worker_profiles', editing.id)
         : doc(db, 'worker_profiles', workerId)
@@ -371,6 +516,7 @@ function WorkersManagement() {
         loginEmail,
         authUid,
         pinHash,
+        pinAuthMode,
         Status: status,
         status,
         ...(auth?.currentUser ? { ownerUid: auth.currentUser.uid } : {}),
@@ -386,6 +532,7 @@ function WorkersManagement() {
         status,
         loginReady: true,
         pinReady: true,
+        pinAuthMode,
         updatedAt: serverTimestamp()
       }, { merge: true })
       batch.set(doc(db, 'users', authUid), {
@@ -408,6 +555,13 @@ function WorkersManagement() {
       try {
         await batch.commit()
       } catch (saveError: unknown) {
+        if (rotatedAuthUser) {
+          try {
+            await updatePassword(rotatedAuthUser, previousAuthPassword)
+          } catch (rollbackError: unknown) {
+            throw new Error(`${errorMessage(saveError)} Firebase Auth password rollback failed: ${errorMessage(rollbackError)}`)
+          }
+        }
         if (createdAuthUser) {
           try {
             await deleteUser(createdAuthUser)
@@ -421,13 +575,6 @@ function WorkersManagement() {
       setEditing(null)
       setValues({})
       setSuccess(editing ? 'Worker updated.' : 'Worker added.')
-      if (secondaryAuth) {
-        try {
-          await signOutFirebase(secondaryAuth)
-        } catch (signOutError: unknown) {
-          setError(`Worker was saved, but the secondary Firebase Auth session could not be signed out: ${errorMessage(signOutError)}`)
-        }
-      }
       try {
         await refresh()
       } catch (refreshError: unknown) {
@@ -436,6 +583,15 @@ function WorkersManagement() {
     } catch (e: unknown) {
       setError(errorMessage(e))
     } finally {
+      if (secondaryAuth) {
+        try {
+          await signOutFirebase(secondaryAuth)
+        } catch (signOutError: unknown) {
+          setError((previous) => previous
+            ? `${previous} Secondary Firebase Auth session sign-out failed: ${errorMessage(signOutError)}`
+            : `Secondary Firebase Auth session sign-out failed: ${errorMessage(signOutError)}`)
+        }
+      }
       setSaving(false)
     }
   }
@@ -464,6 +620,7 @@ function WorkersManagement() {
         status: nextStatus,
         loginReady: Boolean(authUid),
         pinReady: Boolean(worker.pinHash),
+        pinAuthMode: String(worker.pinAuthMode ?? 'legacy'),
         updatedAt: serverTimestamp()
       }, { merge: true })
       if (authUid) {
@@ -489,8 +646,7 @@ function WorkersManagement() {
       <div className="page-head"><div><p className="eyebrow">OWNER DASHBOARD</p><h1>Workers</h1></div>
         <button className="primary compact" onClick={() => {
           setEditing(null)
-          setValues({ 'Worker Name': '', 'Worker Password': '', 'Worker PIN': '' })
-          setShowWorkerPassword(false)
+          setValues({ 'Worker Name': '', 'Worker PIN': '' })
           setOpen(true)
           setError('')
           setSuccess('')
@@ -500,18 +656,13 @@ function WorkersManagement() {
       {success && <div className="success">{success}</div>}
       {open && <form className="form-card" onSubmit={(event) => { void save(event) }}>
         <label>Worker Name<input required value={values['Worker Name'] ?? ''} onChange={(event) => setValues({ ...values, 'Worker Name': event.target.value })} /></label>
-        {!editing?.authUid
-          ? <label>Worker Password
-            <span className="password-field">
-              <input required minLength={6} type={showWorkerPassword ? 'text' : 'password'} autoComplete="new-password"
-                value={values['Worker Password'] ?? ''} onChange={(event) => setValues({ ...values, 'Worker Password': event.target.value })} />
-              <button type="button" className="password-toggle" aria-label={showWorkerPassword ? 'Hide password' : 'Show password'}
-                onClick={() => setShowWorkerPassword((visible) => !visible)}>
-                {showWorkerPassword ? <EyeOff size={18} /> : <Eye size={18} />}
-              </button>
-            </span>
-          </label>
-          : <p className="muted">Password reset for this account: {String(editing.loginEmail ?? workerLoginEmail(workerProfileId(editing)))} in Firebase Authentication.</p>}
+        {Boolean(editing?.authUid) && editing?.pinAuthMode === 'pin-derived-v1' && <label>Current 4-Digit PIN
+          <input required type="password" inputMode="numeric" pattern="[0-9]{4}" maxLength={4} minLength={4}
+            autoComplete="current-password" value={values['Current PIN'] ?? ''}
+            onChange={(event) => setValues({ ...values, 'Current PIN': event.target.value.replace(/\D/g, '').slice(0, 4) })} />
+        </label>}
+        {Boolean(editing?.authUid) && editing?.pinAuthMode !== 'pin-derived-v1' &&
+          <p className="muted">This existing account will migrate to PIN sign-in the first time the worker logs in with their current Firebase password.</p>}
         <label>4-Digit PIN
           <input required type="password" inputMode="numeric" pattern="[0-9]{4}" maxLength={4} minLength={4}
             autoComplete="new-password" value={values['Worker PIN'] ?? ''}
@@ -2053,12 +2204,15 @@ function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: Active
       const workerId = role === 'WORKER' ? activeWorker?.workerId : undefined
       if (role === 'WORKER' && !workerId) throw new Error('The selected worker profile is unavailable.')
       await deleteShiftHistoryRecord(shiftId, workerId)
+      const draftCleanupError = workerId ? removePumpDraft(workerId, shiftId) : ''
       setHistory((previous) => previous.filter((shift) => shift.id !== deleteTarget.id && shift.shiftId !== shiftId))
       if (activeShift?.id === shiftId) {
         setActiveShift(null)
         setReport(null)
       }
-      setSuccess('Shift record deleted successfully')
+      setSuccess(draftCleanupError
+        ? `Shift record deleted successfully. Local pump draft cleanup failed: ${draftCleanupError}`
+        : 'Shift record deleted successfully')
       setDeleteTarget(null)
     } catch (e: unknown) {
       setError(errorMessage(e))
@@ -2096,6 +2250,11 @@ function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: Active
     setSuccess('')
     try {
       if (!db) throw new Error('Firebase is not configured')
+      await flushPumpDraftToFirestore(activeWorker, activeShift)
+      const refreshedData = await loadShiftData()
+      const finalReport = refreshedData.report
+      if (!finalReport) throw new Error('The active shift report could not be refreshed before submission.')
+      setReport(finalReport)
       const approvalRef = doc(collection(db, 'shift_approvals'))
       const workerFilter = workerRecordFilter(activeWorker)
       const paymentRecords = workerFilter
@@ -2111,33 +2270,33 @@ function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: Active
         ...activeWorkerIdentity('WORKER', activeWorker),
         submittedAt,
         shiftStartTime: activeShift.startTime ?? activeShift.createdAt,
-        pumpReadings: report.pumpReadings,
-        oilSales: report.oilSales,
-        waterSales: report.waterSales,
-        tankerEntries: report.tankerEntries,
-        expenses: report.expenses,
-        dutyPayments: report.dutyPayments,
-        cashEntries: report.cashEntries,
+        pumpReadings: finalReport.pumpReadings,
+        oilSales: finalReport.oilSales,
+        waterSales: finalReport.waterSales,
+        tankerEntries: finalReport.tankerEntries,
+        expenses: finalReport.expenses,
+        dutyPayments: finalReport.dutyPayments,
+        cashEntries: finalReport.cashEntries,
         paymentRecords,
         shiftStatus: 'Pending',
-        totals: report.totals,
-        pumpSalesTotal: report.totals.pumpSales,
-        oilSalesTotal: report.totals.oilSales,
-        waterSalesTotal: report.totals.waterSales,
-        tankerAmountTotal: report.totals.tankerAmount,
-        expensesTotal: report.totals.expenses,
-        dutyPaymentsTotal: report.totals.dutyPayments,
-        cashCounted: report.totals.cashCounted,
-        totalSales: report.totals.totalSales,
-        cashCollection: report.totals.cashCollection,
-        paytmCollection: report.totals.paytmCollection,
-        totalCollection: report.totals.totalCollection,
-        netCollectable: report.totals.netCollectable,
-        totalAccounted: report.totals.totalAccounted,
-        reconciliationDifference: report.totals.reconciliationDifference,
-        expectedCash: report.totals.expectedCash,
-        expectedPaytm: report.totals.expectedPaytm,
-        finalShiftTotal: report.totals.finalShiftTotal,
+        totals: finalReport.totals,
+        pumpSalesTotal: finalReport.totals.pumpSales,
+        oilSalesTotal: finalReport.totals.oilSales,
+        waterSalesTotal: finalReport.totals.waterSales,
+        tankerAmountTotal: finalReport.totals.tankerAmount,
+        expensesTotal: finalReport.totals.expenses,
+        dutyPaymentsTotal: finalReport.totals.dutyPayments,
+        cashCounted: finalReport.totals.cashCounted,
+        totalSales: finalReport.totals.totalSales,
+        cashCollection: finalReport.totals.cashCollection,
+        paytmCollection: finalReport.totals.paytmCollection,
+        totalCollection: finalReport.totals.totalCollection,
+        netCollectable: finalReport.totals.netCollectable,
+        totalAccounted: finalReport.totals.totalAccounted,
+        reconciliationDifference: finalReport.totals.reconciliationDifference,
+        expectedCash: finalReport.totals.expectedCash,
+        expectedPaytm: finalReport.totals.expectedPaytm,
+        finalShiftTotal: finalReport.totals.finalShiftTotal,
         createdAt: submittedAt,
         updatedAt: submittedAt
       })
@@ -2148,6 +2307,8 @@ function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: Active
         updatedAt: submittedAt
       })
       await batch.commit()
+      const draftCleanupError = removePumpDraft(activeWorker.workerId, activeShift.id)
+      if (draftCleanupError) setError(`Shift submitted successfully, but the local pump draft could not be cleared: ${draftCleanupError}`)
       setActiveShift(null)
       setReport(null)
       setHistory((previous) => [{
@@ -2158,16 +2319,16 @@ function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: Active
         status: 'Pending',
         shiftStatus: 'Pending',
         shiftStartTime: activeShift.startTime ?? activeShift.createdAt,
-        pumpReadings: report.pumpReadings,
-        oilSales: report.oilSales,
-        waterSales: report.waterSales,
-        tankerEntries: report.tankerEntries,
-        expenses: report.expenses,
-        dutyPayments: report.dutyPayments,
-        cashEntries: report.cashEntries,
-        paymentRecords: report.paymentRecords,
+        pumpReadings: finalReport.pumpReadings,
+        oilSales: finalReport.oilSales,
+        waterSales: finalReport.waterSales,
+        tankerEntries: finalReport.tankerEntries,
+        expenses: finalReport.expenses,
+        dutyPayments: finalReport.dutyPayments,
+        cashEntries: finalReport.cashEntries,
+        paymentRecords: finalReport.paymentRecords,
         submittedAt: new Date(),
-        totals: report.totals
+        totals: finalReport.totals
       }, ...previous])
       setSuccess('Shift submitted to the owner for approval.')
     } catch (e: unknown) {
@@ -2671,63 +2832,272 @@ function Dashboard({ role, activeWorker }: { role: Role; activeWorker: ActiveWor
 }
 
 function PumpReading({ role, activeWorker }: { role: Role; activeWorker: ActiveWorker | null }) {
-  type PumpValue = { opening: number; closing: number; deduct: boolean }
-  const [pumpValues, setPumpValues] = useState<Record<string, PumpValue>>(Object.fromEntries(pumpNames.map((name) => [name, { opening: 0, closing: 0, deduct: false }])))
-  const [assignedPumps, setAssignedPumps] = useState<string[]>([])
+  type PumpValue = { opening: number; closing: number; price?: number; testingLitres: number }
+  const emptyPumpValues = (): Record<string, PumpValue> =>
+    Object.fromEntries(pumpNames.map((name) => [name, { opening: 0, closing: 0, testingLitres: 0 }]))
+  const [pumpValues, setPumpValues] = useState<Record<string, PumpValue>>(emptyPumpValues)
+  const [draftVersions, setDraftVersions] = useState<Record<string, number>>({})
+  const [modifiedPumps, setModifiedPumps] = useState<Record<string, boolean>>({})
+  const [draftLoaded, setDraftLoaded] = useState(false)
   const [saving, setSaving] = useState(false)
   const [readings, setReadings] = useState<FirestoreRecord[]>([])
   const [loadingReadings, setLoadingReadings] = useState(true)
+  const [autoSaveStatus, setAutoSaveStatus] = useState<'idle' | 'pending' | 'saving' | 'saved' | 'error'>('idle')
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
+  const pumpValuesRef = useRef(pumpValues)
+  const readingsRef = useRef(readings)
+  const draftVersionsRef = useRef(draftVersions)
+  const saveQueueRef = useRef<Promise<void>>(Promise.resolve())
   const { prices, error: priceError } = useFuelPrices()
   const { shift: activeShift, loading: shiftLoading, error: shiftError } = useCurrentWorkerShift(role === 'WORKER' ? activeWorker : null)
-  const shiftPrices = pricesForShift(activeShift, prices)
+  const shiftPrices = useMemo(() => pricesForShift(activeShift, prices), [activeShift, prices])
 
   useEffect(() => {
-    if (role !== 'WORKER' || !activeWorker) return
-    let active = true
-    setAssignedPumps([])
-    void listRecords('worker_profiles', workerRecordFilter(activeWorker)).then((profiles) => {
-      if (!active) return
-      const profile = profiles.find((item) =>
-        String(item.workerId ?? item['Worker ID'] ?? item.id) === activeWorker.workerId
-        || String(item.workerName ?? item['Worker Name'] ?? item.name) === activeWorker.name
-      )
-      const assignments = profile?.assignedPumps ?? profile?.['Assigned Pumps']
-      if (Array.isArray(assignments)) setAssignedPumps(assignments.map(String))
-    }).catch((e: unknown) => {
-      if (active) setError(errorMessage(e))
-    })
-    return () => { active = false }
-  }, [role, activeWorker])
-
-  const fetchReadings = useCallback(async () => {
-    const workerFilter = role === 'WORKER' ? workerRecordFilter(activeWorker) : undefined
-    if (role === 'WORKER' && !workerFilter) throw new Error('The approved worker session is unavailable')
-    const records = await listRecords('pump_readings', workerFilter)
-    if (role === 'WORKER') return activeShift ? records.filter((record) => record.shiftId === activeShift.id) : []
-    return records.filter(recordIsToday).sort((a, b) => timestampValue(b.createdAt ?? b.timestamp) - timestampValue(a.createdAt ?? a.timestamp))
-  }, [role, activeWorker, activeShift])
+    pumpValuesRef.current = pumpValues
+    readingsRef.current = readings
+    draftVersionsRef.current = draftVersions
+  }, [pumpValues, readings, draftVersions])
 
   useEffect(() => {
     let active = true
+    setPumpValues(emptyPumpValues())
+    setDraftVersions({})
+    setModifiedPumps({})
     setReadings([])
+    setDraftLoaded(false)
+    setAutoSaveStatus('idle')
     setLoadingReadings(true)
-    void fetchReadings().then((records) => {
-      if (active) setReadings(records)
+    if (role === 'WORKER') {
+      if (!activeWorker || shiftLoading) {
+        if (!shiftLoading) {
+          setLoadingReadings(false)
+          setDraftLoaded(true)
+        }
+        return () => { active = false }
+      }
+      if (!activeShift) {
+        setLoadingReadings(false)
+        setDraftLoaded(true)
+        return () => { active = false }
+      }
+      let localDraft: PumpDraft | null = null
+      try {
+        const rawDraft = localStorage.getItem(pumpDraftStorageKey(activeWorker.workerId, activeShift.id))
+        if (rawDraft) localDraft = parsePumpDraft(JSON.parse(rawDraft) as unknown, activeWorker.workerId, activeShift.id)
+      } catch (e: unknown) {
+        setError(`Could not restore local pump draft: ${errorMessage(e)}`)
+      }
+      void listRecords('pump_readings', workerRecordFilter(activeWorker)).then((workerReadings) => {
+        if (!active) return
+        const records = workerReadings.filter((record) => record.shiftId === activeShift.id)
+        const values = emptyPumpValues()
+        const versions: Record<string, number> = {}
+        const dirty: Record<string, boolean> = {}
+        pumpNames.forEach((pump) => {
+          const serverRecord = records
+            .filter((record) => String(record.pumpName ?? record.pump ?? '') === pump)
+            .sort((a, b) => Number(b.draftUpdatedAt ?? 0) - Number(a.draftUpdatedAt ?? 0)
+              || timestampValue(b.updatedAt ?? b.createdAt) - timestampValue(a.updatedAt ?? a.createdAt))[0]
+          const serverVersion = serverRecord
+            ? Number(serverRecord.draftUpdatedAt ?? timestampValue(serverRecord.updatedAt ?? serverRecord.createdAt))
+            : 0
+          const localValue = localDraft?.pumps[pump]
+          if (localValue && localValue.updatedAt > serverVersion) {
+            values[pump] = {
+              opening: localValue.opening,
+              closing: localValue.closing,
+              price: localValue.price,
+              testingLitres: localValue.testingLitres
+            }
+            versions[pump] = localValue.updatedAt
+            dirty[pump] = true
+          } else if (serverRecord) {
+            values[pump] = {
+              opening: Number(serverRecord.openingReading ?? serverRecord.opening ?? 0),
+              closing: Number(serverRecord.closingReading ?? serverRecord.closing ?? 0),
+              price: Number(serverRecord.fuelPrice ?? 0),
+              testingLitres: Number(serverRecord.deductionLitres ?? (serverRecord.deductionApplied ? 5 : 0))
+            }
+            versions[pump] = serverVersion || Date.now()
+          } else if (localValue) {
+            values[pump] = {
+              opening: localValue.opening,
+              closing: localValue.closing,
+              price: localValue.price,
+              testingLitres: localValue.testingLitres
+            }
+            versions[pump] = localValue.updatedAt
+            dirty[pump] = true
+          }
+        })
+        setReadings(records)
+        setPumpValues(values)
+        setDraftVersions(versions)
+        setModifiedPumps(dirty)
+        setAutoSaveStatus(Object.keys(dirty).length ? 'pending' : records.length ? 'saved' : 'idle')
+      }).catch((e: unknown) => {
+        if (!active) return
+        if (localDraft) {
+          const localValues = emptyPumpValues()
+          const localVersions: Record<string, number> = {}
+          const localDirty: Record<string, boolean> = {}
+          Object.entries(localDraft.pumps).forEach(([pump, value]) => {
+            localValues[pump] = {
+              opening: value.opening,
+              closing: value.closing,
+              price: value.price,
+              testingLitres: value.testingLitres
+            }
+            localVersions[pump] = value.updatedAt
+            localDirty[pump] = true
+          })
+          setPumpValues(localValues)
+          setDraftVersions(localVersions)
+          setModifiedPumps(localDirty)
+          setAutoSaveStatus(Object.keys(localDirty).length ? 'pending' : 'idle')
+        }
+        setError(errorMessage(e))
+      }).finally(() => {
+        if (active) {
+          setLoadingReadings(false)
+          setDraftLoaded(true)
+        }
+      })
+      return () => { active = false }
+    }
+
+    void listRecords('pump_readings').then((records) => {
+      if (active) setReadings(records.filter(recordIsToday)
+        .sort((a, b) => timestampValue(b.createdAt ?? b.timestamp) - timestampValue(a.createdAt ?? a.timestamp)))
     }).catch((e: unknown) => {
       if (active) setError(errorMessage(e))
     }).finally(() => {
-      if (active) setLoadingReadings(false)
+      if (active) {
+        setLoadingReadings(false)
+        setDraftLoaded(true)
+      }
     })
     return () => { active = false }
-  }, [fetchReadings])
+  }, [role, activeWorker, activeShift, shiftLoading])
+
+  const updatePump = (pump: string, changes: Partial<PumpValue>) => {
+    const updatedAt = Math.max(Date.now(), (draftVersions[pump] ?? 0) + 1)
+    const updatedValue = { ...pumpValues[pump], ...changes }
+    const nextVersions = { ...draftVersions, [pump]: updatedAt }
+    setPumpValues((previous) => ({ ...previous, [pump]: updatedValue }))
+    setDraftVersions(nextVersions)
+    setModifiedPumps((previous) => ({ ...previous, [pump]: true }))
+    setAutoSaveStatus('pending')
+    setError('')
+    setSuccess('')
+    if (role === 'WORKER' && activeWorker && activeShift) {
+      const localPumps: Record<string, PumpDraftValue> = {}
+      Object.entries(nextVersions).forEach(([name, version]) => {
+        const value = name === pump ? updatedValue : pumpValues[name]
+        const fuelType = pumpFuelType(name)
+        if (!value) return
+        localPumps[name] = {
+          opening: value.opening,
+          closing: value.closing,
+          price: value.price ?? (fuelType ? shiftPrices[fuelType] ?? 0 : 0),
+          testingLitres: value.testingLitres,
+          updatedAt: version
+        }
+      })
+      try {
+        localStorage.setItem(pumpDraftStorageKey(activeWorker.workerId, activeShift.id), JSON.stringify({
+          workerId: activeWorker.workerId,
+          shiftId: activeShift.id,
+          pumps: localPumps
+        }))
+      } catch (e: unknown) {
+        setError(`Could not save local pump draft: ${errorMessage(e)}`)
+      }
+    }
+  }
+
+  useEffect(() => {
+    if (role !== 'WORKER' || !activeWorker || !activeShift || !draftLoaded) return
+    const pumps: Record<string, PumpDraftValue> = {}
+    Object.entries(draftVersions).forEach(([pump, updatedAt]) => {
+      const value = pumpValues[pump]
+      if (!value) return
+      const fuelType = pumpFuelType(pump)
+      pumps[pump] = {
+        opening: value.opening,
+        closing: value.closing,
+        price: value.price ?? (fuelType ? shiftPrices[fuelType] ?? 0 : 0),
+        testingLitres: value.testingLitres,
+        updatedAt
+      }
+    })
+    try {
+      const key = pumpDraftStorageKey(activeWorker.workerId, activeShift.id)
+      if (Object.keys(pumps).length) {
+        localStorage.setItem(key, JSON.stringify({ workerId: activeWorker.workerId, shiftId: activeShift.id, pumps }))
+      } else {
+        localStorage.removeItem(key)
+      }
+    } catch (e: unknown) {
+      setError(`Could not save local pump draft: ${errorMessage(e)}`)
+    }
+  }, [role, activeWorker, activeShift, draftLoaded, draftVersions, pumpValues, shiftPrices])
+
+  useEffect(() => {
+    if (role !== 'WORKER' || !activeWorker || !activeShift || shiftLoading || !draftLoaded) return
+    const dirtyPumps = Object.keys(modifiedPumps).filter((pump) => modifiedPumps[pump])
+    if (!dirtyPumps.length) return
+    const worker = activeWorker
+    const shift = activeShift
+    const snapshot = dirtyPumps.map((pump) => {
+      const value = pumpValues[pump]
+      const fuelType = pumpFuelType(pump)
+      return {
+        pump,
+        value: {
+          opening: value.opening,
+          closing: value.closing,
+          price: value.price ?? (fuelType ? shiftPrices[fuelType] ?? 0 : 0),
+          testingLitres: value.testingLitres,
+          updatedAt: draftVersions[pump] ?? Date.now()
+        }
+      }
+    })
+    const timer = setTimeout(() => {
+      setSaving(true)
+      setAutoSaveStatus('saving')
+      const saveTask = saveQueueRef.current.then(async () => {
+        for (const item of snapshot) {
+          const saved = await savePumpReadingDraft(worker, shift, item.pump, item.value, readingsRef.current)
+          setReadings((previous) => [...previous.filter((record) => record.id !== saved.id), saved])
+        }
+      })
+      saveQueueRef.current = saveTask.catch(() => {})
+      void saveTask.then(() => {
+        setModifiedPumps((previous) => {
+          const next = { ...previous }
+          snapshot.forEach(({ pump, value }) => {
+            if (draftVersionsRef.current[pump] === value.updatedAt) delete next[pump]
+          })
+          return next
+        })
+        const newerEditsRemain = snapshot.some(({ pump, value }) => draftVersionsRef.current[pump] !== value.updatedAt)
+        setAutoSaveStatus(newerEditsRemain ? 'pending' : 'saved')
+      }).catch((e: unknown) => {
+        setError(errorMessage(e))
+        setAutoSaveStatus('error')
+      }).finally(() => setSaving(false))
+    }, 450)
+    return () => clearTimeout(timer)
+  }, [role, activeWorker, activeShift, shiftLoading, draftLoaded, modifiedPumps, draftVersions, pumpValues, shiftPrices])
 
   const savePump = async (pump: string) => {
     const value = pumpValues[pump]
     const fuelType = pumpFuelType(pump)
-    const numericPrice = fuelType ? shiftPrices[fuelType] ?? -1 : -1
-    const net = litres(value.opening, value.closing, value.deduct ? 5 : 0)
+    const numericPrice = value.price ?? (fuelType ? shiftPrices[fuelType] ?? -1 : -1)
+    const gross = Math.max(0, value.closing - value.opening)
+    const net = Math.max(0, gross - value.testingLitres)
     const amount = rupees(net * numericPrice)
     setError('')
     setSuccess('')
@@ -2743,10 +3113,10 @@ function PumpReading({ role, activeWorker }: { role: Role; activeWorker: ActiveW
         fuelType,
         openingReading: value.opening,
         closingReading: value.closing,
-        totalLitres: rupees(value.closing - value.opening),
+        totalLitres: gross,
         fuelPrice: numericPrice,
-        deductionLitres: value.deduct ? 5 : 0,
-        deductionApplied: value.deduct,
+        deductionLitres: value.testingLitres,
+        deductionApplied: value.testingLitres > 0,
         netLitres: net,
         totalAmount: amount,
         priceSnapshot: { ...shiftPrices },
@@ -2758,8 +3128,10 @@ function PumpReading({ role, activeWorker }: { role: Role; activeWorker: ActiveW
         workerName: activeWorker?.name ?? '',
         workerId: activeWorker?.workerId ?? ''
       })
-      setPumpValues((previous) => ({ ...previous, [pump]: { opening: 0, closing: 0, deduct: false } }))
-      setReadings(await fetchReadings())
+      setPumpValues((previous) => ({ ...previous, [pump]: { opening: 0, closing: 0, testingLitres: 0 } }))
+      const updatedReadings = await listRecords('pump_readings')
+      setReadings(updatedReadings.filter(recordIsToday)
+        .sort((a, b) => timestampValue(b.createdAt ?? b.timestamp) - timestampValue(a.createdAt ?? a.timestamp)))
       setSuccess(`${pump} reading saved successfully!`)
     } catch (e: unknown) {
       setError(errorMessage(e))
@@ -2768,50 +3140,98 @@ function PumpReading({ role, activeWorker }: { role: Role; activeWorker: ActiveW
     }
   }
 
+  const fuelTotals = fuelTypes.map((fuelType) => ({
+    fuelType,
+    amount: pumpNames.filter((pump) => pumpFuelType(pump) === fuelType).reduce((sum, pump) => {
+      const value = pumpValues[pump]
+      const net = Math.max(0, value.closing - value.opening - value.testingLitres)
+      const price = value.price ?? shiftPrices[fuelType] ?? 0
+      return sum + rupees(net * price)
+    }, 0)
+  }))
+  const totalFuelSales = fuelTotals.reduce((sum, total) => sum + total.amount, 0)
+  const autoSaveLabel = autoSaveStatus === 'saved' ? 'Saved'
+    : autoSaveStatus === 'saving' ? 'Saving…'
+      : autoSaveStatus === 'pending' ? 'Saving draft…'
+        : autoSaveStatus === 'error' ? 'Save failed' : ''
+
   return (
     <section className="page">
-      <div className="page-head"><div><p className="eyebrow">PUMP READING</p><h1>Enter Reading</h1></div></div>
+      <div className="page-head"><div><p className="eyebrow">PUMP READING</p><h1>Enter Reading</h1></div>
+        {role === 'WORKER' && autoSaveLabel && <span className={`pump-autosave ${autoSaveStatus}`} aria-live="polite">{autoSaveLabel}</span>}
+      </div>
       {priceError && <div className="error">{priceError}</div>}
       {shiftError && <div className="error">{shiftError}</div>}
       {error && <div className="error">{error}</div>}
       {success && <div className="success">{success}</div>}
-      <div className="pump-grid">
-        {pumpNames.filter((pump) => assignedPumps.length === 0 || assignedPumps.includes(pump)).map((pump) => {
-          const fuelType = pumpFuelType(pump)
-          const value = pumpValues[pump]
-          const numericPrice = fuelType ? shiftPrices[fuelType] ?? 0 : 0
-          const totalLitres = Math.max(0, value.closing - value.opening)
-          const net = litres(value.opening, value.closing, value.deduct ? 5 : 0)
-          const amount = rupees(net * numericPrice)
-          return (
-            <article className="pump-card" key={pump}>
-              <h2>{pump}</h2>
-              <div className="field-grid">
-                <label>Opening Reading<input type="number" min="0" step="0.001" value={value.opening} onChange={(e) => setPumpValues({ ...pumpValues, [pump]: { ...value, opening: Number(e.target.value) } })} /></label>
-                <label>Closing Reading<input type="number" min="0" step="0.001" value={value.closing} onChange={(e) => setPumpValues({ ...pumpValues, [pump]: { ...value, closing: Number(e.target.value) } })} /></label>
-              </div>
-              <label className="check"><input type="checkbox" checked={value.deduct} onChange={(e) => setPumpValues({ ...pumpValues, [pump]: { ...value, deduct: e.target.checked } })} /> Apply 5 litre deduction</label>
-              <div className="pump-calculations">
-                <div><span>Total Litres</span><strong>{totalLitres.toFixed(3)} L</strong></div>
-                <div><span>Deduction Litres</span><strong>{value.deduct ? '5.000 L' : '0.000 L'}</strong></div>
-                <div><span>Net Litres</span><strong>{net.toFixed(3)} L</strong></div>
-                <div><span>Fuel Price</span><strong>₹{numericPrice.toFixed(2)}</strong></div>
-                <div><span>Total Amount</span><strong>₹{amount.toFixed(2)}</strong></div>
-              </div>
-              <button className="primary" disabled={saving || (role === 'WORKER' && (!activeShift || shiftLoading)) || value.closing < value.opening || numericPrice <= 0} onClick={() => { void savePump(pump) }}>
-                {saving ? 'Saving…' : `Save ${pump}`}
-              </button>
-            </article>
-          )
+      {role === 'WORKER' && !activeShift && !shiftLoading && <div className="empty compact-empty">Start a shift before entering pump readings.</div>}
+      <div className="pump-summary-grid">
+        {fuelTotals.map(({ fuelType, amount }) => <article className="pump-summary-card" key={fuelType}>
+          <span>{fuelType.toUpperCase()} TOTAL</span><strong>₹{amount.toFixed(2)}</strong>
+        </article>)}
+        <article className="pump-summary-card pump-grand-summary">
+          <span>TOTAL FUEL SALES</span><strong>₹{totalFuelSales.toFixed(2)}</strong>
+        </article>
+      </div>
+      <div className="pump-sections">
+        {fuelTypes.map((fuelType) => {
+          const pumps = pumpNames.filter((pump) => pumpFuelType(pump) === fuelType)
+          return <section className="pump-section" key={fuelType}>
+            <h2>{fuelType.toUpperCase()} - 4 PUMPS</h2>
+            <div className="pump-grid">
+              {pumps.map((pump) => {
+                const value = pumpValues[pump]
+                const price = value.price ?? shiftPrices[fuelType] ?? 0
+                const grossLitres = Math.max(0, value.closing - value.opening)
+                const netLitres = Math.max(0, grossLitres - value.testingLitres)
+                const amount = rupees(netLitres * price)
+                const canEdit = role !== 'WORKER' || Boolean(activeShift && !shiftLoading)
+                return <article className="pump-card" key={pump}>
+                  <header className="pump-card-heading">
+                    <h3>{pump}</h3><strong>₹{amount.toFixed(2)}</strong>
+                  </header>
+                  <div className="pump-meter-grid">
+                    <label>OPENING METER
+                      <input type="number" min="0" step="0.001" value={value.opening} disabled={!canEdit}
+                        onChange={(event) => updatePump(pump, { opening: Math.max(0, Number(event.target.value) || 0) })} />
+                    </label>
+                    <label>CLOSING METER
+                      <input type="number" min="0" step="0.001" value={value.closing} disabled={!canEdit}
+                        onChange={(event) => updatePump(pump, { closing: Math.max(0, Number(event.target.value) || 0) })} />
+                    </label>
+                  </div>
+                  <div className="pump-price-litres">
+                    <label>PRICE / L
+                      <input type="number" min="0" step="0.01" value={price} disabled={!canEdit}
+                        onChange={(event) => updatePump(pump, { price: Math.max(0, Number(event.target.value) || 0) })} />
+                    </label>
+                    <div className="pump-litres-box"><span>LITRES SOLD</span><strong>{netLitres.toFixed(2)} L</strong><small>@ ₹{price.toFixed(2)} / L</small></div>
+                  </div>
+                  <div className={`pump-testing-control${value.testingLitres ? ' active' : ''}`}>
+                    <button type="button" className="secondary compact" disabled={!canEdit || value.testingLitres < 5}
+                      aria-label={`Remove 5 litre testing deduction from ${pump}`}
+                      onClick={() => updatePump(pump, { testingLitres: Math.max(0, value.testingLitres - 5) })}>-5 L</button>
+                    <span>{value.testingLitres ? `${value.testingLitres} L Testing` : 'No testing deduction'}</span>
+                    <button type="button" className="secondary compact" disabled={!canEdit}
+                      aria-label={`Add 5 litre testing deduction to ${pump}`}
+                      onClick={() => updatePump(pump, { testingLitres: value.testingLitres + 5 })}>+5 L Testing</button>
+                  </div>
+                  {role !== 'WORKER' && <button className="primary" disabled={saving || value.closing < value.opening || price <= 0}
+                    onClick={() => { void savePump(pump) }}>{saving ? 'Saving…' : `Save ${pump}`}</button>}
+                </article>
+              })}
+            </div>
+          </section>
         })}
       </div>
       <section className="panel">
         <h2>Current Shift Pump Readings</h2>
         {loadingReadings ? <div className="empty compact-empty"><div className="spinner" />Loading readings…</div> :
-          readings.length === 0 ? <div className="empty compact-empty">No pump readings saved today.</div> :
+          readings.length === 0 ? <div className="empty compact-empty">{role === 'WORKER' ? 'No pump readings saved for this shift.' : 'No pump readings saved today.'}</div> :
           <div className="record-list">{readings.map((record) => <article className="record" key={record.id}>
             <div><small>Pump</small><strong>{String(record.pumpName ?? record.pump ?? '—')}</strong></div>
             <div><small>Fuel Type</small><strong>{String(record.fuelType ?? '—')}</strong></div>
+            <div><small>Opening / Closing</small><strong>{String(record.openingReading ?? '0')} / {String(record.closingReading ?? '0')}</strong></div>
             <div><small>Net Litres</small><strong>{String(record.netLitres ?? '—')} L</strong></div>
             <div><small>Total Amount</small><strong>₹{Number(record.totalAmount ?? 0).toFixed(2)}</strong></div>
             <div><small>Worker</small><strong>{String(record.workerName ?? '—')} · {String(record.workerId ?? '—')}</strong></div>
@@ -3161,26 +3581,38 @@ function Cash({ role, activeWorker }: { role: Role; activeWorker: ActiveWorker |
   )
 }
 
-type WorkerLoginProfile = ActiveWorker & { loginEmail: string; loginReady: boolean }
+type WorkerLoginProfile = ActiveWorker & {
+  loginEmail: string
+  loginReady: boolean
+  pinReady: boolean
+  pinAuthMode: string
+}
+
+class LegacyWorkerPasswordRequired extends Error {}
 
 function workerLoginError(error: unknown) {
+  if (error instanceof LegacyWorkerPasswordRequired) {
+    return 'Enter the existing Firebase password once to migrate this worker to PIN sign-in.'
+  }
+  if (error instanceof Error && error.message === 'Incorrect 4-Digit PIN') return error.message
   const code = typeof error === 'object' && error !== null && 'code' in error ? String(error.code) : ''
   if (code.startsWith('auth/invalid-credential') || code === 'auth/user-not-found' || code === 'auth/wrong-password') {
-    return 'Incorrect password. Please try again.'
+    return 'Incorrect 4-Digit PIN'
   }
   return errorMessage(error)
 }
 
 function WorkerPicker({ onLogin, onBack }: {
-  onLogin: (worker: WorkerLoginProfile, password: string) => Promise<void>
+  onLogin: (worker: WorkerLoginProfile, pin: string, legacyPassword?: string) => Promise<void>
   onBack: () => void
 }) {
   const [workers, setWorkers] = useState<FirestoreRecord[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [selectedWorker, setSelectedWorker] = useState<WorkerLoginProfile | null>(null)
-  const [password, setPassword] = useState('')
-  const [showPassword, setShowPassword] = useState(false)
+  const [pin, setPin] = useState('')
+  const [legacyPassword, setLegacyPassword] = useState('')
+  const [legacyPasswordRequired, setLegacyPasswordRequired] = useState(false)
   const [loginError, setLoginError] = useState('')
   const [loggingIn, setLoggingIn] = useState(false)
 
@@ -3198,12 +3630,13 @@ function WorkerPicker({ onLogin, onBack }: {
 
   const login = async (event: FormEvent) => {
     event.preventDefault()
-    if (!selectedWorker || !password) return
+    if (!selectedWorker || pin.length !== 4) return
     setLoginError('')
     setLoggingIn(true)
     try {
-      await onLogin(selectedWorker, password)
+      await onLogin(selectedWorker, pin, legacyPasswordRequired ? legacyPassword : undefined)
     } catch (e: unknown) {
+      if (e instanceof LegacyWorkerPasswordRequired) setLegacyPasswordRequired(true)
       setLoginError(workerLoginError(e))
     } finally {
       setLoggingIn(false)
@@ -3217,7 +3650,7 @@ function WorkerPicker({ onLogin, onBack }: {
         <img className="brand-logo auth-logo" src="/logo.png" alt="FuelTrack" />
         <p className="eyebrow">WORKER MODE</p>
         <h1>Select your profile</h1>
-        <p className="muted">Choose your profile, sign in with your Firebase password, then enter your 4-digit PIN.</p>
+        <p className="muted">Choose your profile and enter your 4-digit PIN to unlock your dashboard.</p>
         {loading && <div className="empty compact-empty"><div className="spinner" />Loading workers…</div>}
         {!loading && error && <div className="error">{error}</div>}
         {!loading && !error && workers.length === 0 && <div className="empty compact-empty">No workers have been added yet.</div>}
@@ -3227,16 +3660,19 @@ function WorkerPicker({ onLogin, onBack }: {
               name: String(worker.workerName ?? 'Unnamed worker'),
               workerId: String(worker.workerId ?? worker.id),
               loginEmail: String(worker.loginEmail ?? workerLoginEmail(String(worker.workerId ?? worker.id))),
-              loginReady: Boolean(worker.loginReady)
+              loginReady: Boolean(worker.loginReady),
+              pinReady: Boolean(worker.pinReady),
+              pinAuthMode: String(worker.pinAuthMode ?? 'legacy')
             }
             return <button type="button" className="login-card worker-card" key={worker.id} onClick={() => {
               setSelectedWorker(profile)
-              setPassword('')
+              setPin('')
+              setLegacyPassword('')
+              setLegacyPasswordRequired(false)
               setLoginError('')
-              setShowPassword(false)
             }}>
               <span className="login-icon orange"><UserRound /></span>
-              <span><strong>{profile.name}</strong><small>Worker ID: {profile.workerId}</small></span>
+              <span><strong>{profile.name}</strong></span>
               <ChevronRight />
             </button>
           })}
@@ -3249,37 +3685,49 @@ function WorkerPicker({ onLogin, onBack }: {
             <p>Ask the Owner to set up Firebase Authentication for {selectedWorker.name} in Workers.</p>
             <div className="confirm-actions"><button type="button" className="secondary" onClick={() => setSelectedWorker(null)}>Back</button></div>
           </section>
-          : <form className="confirm-dialog worker-login-dialog" role="dialog" aria-modal="true" aria-labelledby="worker-login-heading" onSubmit={(event) => { void login(event) }}>
-            <h2 id="worker-login-heading">Enter password for {selectedWorker.name}</h2>
-            <p className="muted">{selectedWorker.loginEmail}</p>
-            <label>Password
-              <span className="password-field">
-                <input type={showPassword ? 'text' : 'password'} autoComplete="current-password" required value={password}
-                  onChange={(event) => setPassword(event.target.value)} />
-                <button type="button" className="password-toggle" aria-label={showPassword ? 'Hide password' : 'Show password'}
-                  onClick={() => setShowPassword((visible) => !visible)}>
-                  {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+          : !selectedWorker.pinReady
+            ? <section className="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="worker-pin-unset">
+              <h2 id="worker-pin-unset">PIN not set</h2>
+              <p className="error">PIN not set. Please ask the Owner to set your 4-digit PIN.</p>
+              <div className="confirm-actions"><button type="button" className="secondary" onClick={() => setSelectedWorker(null)}>Back</button></div>
+            </section>
+            : <form className="confirm-dialog worker-login-dialog" role="dialog" aria-modal="true" aria-labelledby="worker-login-heading" onSubmit={(event) => { void login(event) }}>
+              <h2 id="worker-login-heading">Enter 4-Digit PIN for {selectedWorker.name}</h2>
+              <label>4-Digit PIN
+                <input type="password" inputMode="numeric" pattern="[0-9]{4}" maxLength={4} minLength={4}
+                  autoComplete="current-password" required value={pin}
+                  onChange={(event) => setPin(event.target.value.replace(/\D/g, '').slice(0, 4))} />
+              </label>
+              {legacyPasswordRequired && <>
+                <p className="muted">One-time migration: enter the Firebase password previously set for this worker.</p>
+                <label>Existing Firebase Password
+                  <input type="password" autoComplete="current-password" required value={legacyPassword}
+                    onChange={(event) => setLegacyPassword(event.target.value)} />
+                </label>
+              </>}
+              {loginError && <div className="error">{loginError}</div>}
+              <div className="confirm-actions">
+                <button type="button" className="secondary" onClick={() => setSelectedWorker(null)}>Cancel</button>
+                <button type="submit" className="primary" disabled={loggingIn || pin.length !== 4 || (legacyPasswordRequired && !legacyPassword)}>
+                  {loggingIn ? 'Unlocking…' : 'Unlock'}
                 </button>
-              </span>
-            </label>
-            {loginError && <div className="error">{loginError}</div>}
-            <div className="confirm-actions">
-              <button type="button" className="secondary" onClick={() => setSelectedWorker(null)}>Cancel</button>
-              <button type="submit" className="primary" disabled={loggingIn || !password}>{loggingIn ? 'Signing in…' : 'Login'}</button>
-            </div>
-          </form>}
+              </div>
+            </form>}
       </div>}
     </main>
   )
 }
 
-function WorkerPinGate({ worker, pinHash, onUnlock, onExit }: {
+function WorkerPinGate({ worker, pinHash, pinAuthMode, onUnlock, onExit }: {
   worker: ActiveWorker
   pinHash: string
-  onUnlock: () => void
+  pinAuthMode: string
+  onUnlock: (pin: string, legacyPassword?: string) => Promise<void>
   onExit: () => void
 }) {
   const [pin, setPin] = useState('')
+  const [legacyPassword, setLegacyPassword] = useState('')
+  const [legacyPasswordRequired, setLegacyPasswordRequired] = useState(false)
   const [error, setError] = useState('')
   const [checking, setChecking] = useState(false)
 
@@ -3295,12 +3743,17 @@ function WorkerPinGate({ worker, pinHash, onUnlock, onExit }: {
       const enteredHash = await hashWorkerPin(pin)
       if (enteredHash !== pinHash) {
         setPin('')
-        setError('Incorrect 4-digit PIN. Please try again.')
+        setError('Incorrect 4-Digit PIN')
         return
       }
-      onUnlock()
+      await onUnlock(pin, legacyPasswordRequired ? legacyPassword : undefined)
     } catch (e: unknown) {
-      setError(errorMessage(e))
+      if (e instanceof LegacyWorkerPasswordRequired) {
+        setLegacyPasswordRequired(true)
+        setError('Enter the existing Firebase password once to migrate this worker to PIN sign-in.')
+      } else {
+        setError(errorMessage(e))
+      }
     } finally {
       setChecking(false)
     }
@@ -3332,8 +3785,15 @@ function WorkerPinGate({ worker, pinHash, onUnlock, onExit }: {
             autoComplete="current-password" value={pin}
             onChange={(event) => setPin(event.target.value.replace(/\D/g, '').slice(0, 4))} />
         </label>
+        {pinAuthMode !== 'pin-derived-v1' && legacyPasswordRequired && <>
+          <p className="muted">One-time migration: enter the Firebase password previously set for this worker.</p>
+          <label>Existing Firebase Password
+            <input type="password" autoComplete="current-password" required value={legacyPassword}
+              onChange={(event) => setLegacyPassword(event.target.value)} />
+          </label>
+        </>}
         {error && <div className="error">{error}</div>}
-        <button className="primary" type="submit" disabled={checking || pin.length !== 4}>
+        <button className="primary" type="submit" disabled={checking || pin.length !== 4 || (legacyPasswordRequired && !legacyPassword)}>
           {checking ? 'Checking…' : 'Unlock'}
         </button>
         <button className="secondary worker-pin-exit" type="button" onClick={onExit}>Sign out</button>
@@ -3462,11 +3922,14 @@ export default function App() {
   const [activeWorker, setActiveWorker] = useState<ActiveWorker | null>(null)
   const [pendingWorker, setPendingWorker] = useState<ActiveWorker | null>(null)
   const [pendingWorkerPinHash, setPendingWorkerPinHash] = useState('')
+  const [pendingWorkerPinAuthMode, setPendingWorkerPinAuthMode] = useState('legacy')
   const [loginOpen, setLoginOpen] = useState(false)
   const [workerPickerOpen, setWorkerPickerOpen] = useState(false)
   const [showLanding, setShowLanding] = useState(true)
   const [accessError, setAccessError] = useState('')
   const [authReady, setAuthReady] = useState(!auth)
+  const workerLoginInProgress = useRef(false)
+  const workerPinValidatedUid = useRef('')
 
   useEffect(() => {
     const firestore = db
@@ -3478,13 +3941,19 @@ export default function App() {
     let validationId = 0
     const unsubscribe = auth.onAuthStateChanged((user) => {
       const currentValidation = ++validationId
+      if (user && (workerLoginInProgress.current || workerPinValidatedUid.current === user.uid)) {
+        if (active && currentValidation === validationId) setAuthReady(true)
+        return
+      }
       void (async () => {
         if (!user || user.isAnonymous) {
           if (active && currentValidation === validationId) {
+            workerPinValidatedUid.current = ''
             setRole(null)
             setActiveWorker(null)
             setPendingWorker(null)
             setPendingWorkerPinHash('')
+            setPendingWorkerPinAuthMode('legacy')
             setShowLanding(true)
             setAuthReady(true)
           }
@@ -3510,6 +3979,7 @@ export default function App() {
               setActiveWorker(null)
               setPendingWorker({ name: workerProfileName(workerProfile), workerId })
               setPendingWorkerPinHash(String(workerProfile.pinHash ?? ''))
+              setPendingWorkerPinAuthMode(String(workerProfile.pinAuthMode ?? 'legacy'))
               setShowLanding(false)
               setWorkerPickerOpen(false)
               setAccessError('')
@@ -3519,6 +3989,7 @@ export default function App() {
           if (userRole !== 'OWNER' && userRole !== 'ADMIN') {
             await logout()
             if (active && currentValidation === validationId) {
+              workerPinValidatedUid.current = ''
               setRole(null)
               setShowLanding(true)
               setAccessError('Your Firebase account is not authorized for the Owner Dashboard.')
@@ -3526,10 +3997,12 @@ export default function App() {
             return
           }
           if (active && currentValidation === validationId) {
+            workerPinValidatedUid.current = ''
             setRole('ADMIN')
             setActiveWorker(null)
             setPendingWorker(null)
             setPendingWorkerPinHash('')
+            setPendingWorkerPinAuthMode('legacy')
             setShowLanding(false)
             setAccessError('')
           }
@@ -3545,6 +4018,7 @@ export default function App() {
             setActiveWorker(null)
             setPendingWorker(null)
             setPendingWorkerPinHash('')
+            setPendingWorkerPinAuthMode('legacy')
             setShowLanding(true)
             setAccessError(`Could not verify the signed-in account: ${errorMessage(error)}${logoutFailure}`)
           }
@@ -3565,10 +4039,29 @@ export default function App() {
     setWorkerPickerOpen(true)
   }
 
-  const loginWorker = async (worker: WorkerLoginProfile, password: string) => {
+  const loginWorker = async (worker: WorkerLoginProfile, pin: string, legacyPassword?: string) => {
     if (!auth || !db) throw new Error('Firebase is not configured')
-    const credential = await signInWithEmailAndPassword(auth, workerLoginEmail(worker.workerId), password)
+    const enteredPinHash = await hashWorkerPin(pin)
+    const derivedPassword = workerAuthPassword(pin)
+    const legacyMode = worker.pinAuthMode !== 'pin-derived-v1'
+    workerLoginInProgress.current = true
+    let credentialUser: User | null = null
+    let authenticatedPassword = derivedPassword
     try {
+      let credential: UserCredential
+      try {
+        credential = await signInWithEmailAndPassword(auth, workerLoginEmail(worker.workerId), derivedPassword)
+      } catch {
+        if (!legacyMode) throw new Error('Incorrect 4-Digit PIN')
+        if (!legacyPassword) throw new LegacyWorkerPasswordRequired()
+        try {
+          authenticatedPassword = legacyPassword
+          credential = await signInWithEmailAndPassword(auth, workerLoginEmail(worker.workerId), legacyPassword)
+        } catch {
+          throw new Error('Incorrect Firebase password. Please try again.')
+        }
+      }
+      credentialUser = credential.user
       const userProfile = await getDoc(doc(db, 'users', credential.user.uid))
       const userData = userProfile.exists() ? userProfile.data() : null
       if (userData?.role !== 'WORKER' || userData.workerId !== worker.workerId || userData.active !== true) {
@@ -3579,31 +4072,62 @@ export default function App() {
       if (!profile || workerProfileStatus(profile) !== 'Active') {
         throw new Error('This worker profile is inactive or not linked to this Firebase account.')
       }
-      setRole(null)
-      setActiveWorker(null)
-      setPendingWorker({ name: workerProfileName(profile), workerId: worker.workerId })
-      setPendingWorkerPinHash(String(profile.pinHash ?? ''))
+      const pinHash = String(profile.pinHash ?? '')
+      if (!pinHash) throw new Error('PIN not set. Please ask the Owner to set your 4-digit PIN.')
+      if (pinHash !== enteredPinHash) throw new Error('Incorrect 4-Digit PIN')
+      if (profile.pinAuthMode !== 'pin-derived-v1') {
+        try {
+          await updatePassword(credential.user, derivedPassword)
+          const migrationBatch = writeBatch(db)
+          migrationBatch.update(doc(db, 'worker_profiles', profile.id), {
+            pinAuthMode: 'pin-derived-v1',
+            updatedAt: serverTimestamp()
+          })
+          migrationBatch.update(doc(db, 'worker_directory', worker.workerId), {
+            pinAuthMode: 'pin-derived-v1',
+            updatedAt: serverTimestamp()
+          })
+          await migrationBatch.commit()
+        } catch (migrationError: unknown) {
+          try {
+            await updatePassword(credential.user, authenticatedPassword)
+          } catch (rollbackError: unknown) {
+            throw new Error(`${errorMessage(migrationError)} Firebase Auth password rollback failed: ${errorMessage(rollbackError)}`)
+          }
+          throw migrationError
+        }
+      }
+      workerPinValidatedUid.current = credential.user.uid
+      setRole('WORKER')
+      setActiveWorker({ name: workerProfileName(profile), workerId: worker.workerId })
+      setPendingWorker(null)
+      setPendingWorkerPinHash('')
+      setPendingWorkerPinAuthMode('legacy')
       setWorkerPickerOpen(false)
       setShowLanding(false)
       setAccessError('')
     } catch (error: unknown) {
       let logoutFailure = ''
       try {
-        if (auth.currentUser?.uid === credential.user.uid) await logout()
+        if (credentialUser && auth.currentUser?.uid === credentialUser.uid) await logout()
       } catch (logoutError: unknown) {
         logoutFailure = ` Sign out failed: ${errorMessage(logoutError)}`
       }
       throw new Error(`${errorMessage(error)}${logoutFailure}`)
+    } finally {
+      workerLoginInProgress.current = false
     }
   }
 
   const signOutOwner = async () => {
     try {
       await logout()
+      workerPinValidatedUid.current = ''
       setRole(null)
       setActiveWorker(null)
       setPendingWorker(null)
       setPendingWorkerPinHash('')
+      setPendingWorkerPinAuthMode('legacy')
       setShowLanding(true)
       setLoginOpen(false)
       setWorkerPickerOpen(false)
@@ -3624,12 +4148,72 @@ export default function App() {
   if (pendingWorker) return <WorkerPinGate
     worker={pendingWorker}
     pinHash={pendingWorkerPinHash}
-    onUnlock={() => {
-      setActiveWorker(pendingWorker)
-      setRole('WORKER')
-      setPendingWorker(null)
-      setPendingWorkerPinHash('')
-      setShowLanding(false)
+    pinAuthMode={pendingWorkerPinAuthMode}
+    onUnlock={async (pin, legacyPassword) => {
+      if (!auth || !db) throw new Error('Firebase is not configured')
+      if (await hashWorkerPin(pin) !== pendingWorkerPinHash) throw new Error('Incorrect 4-Digit PIN')
+      const currentUser = auth.currentUser
+      if (!currentUser || currentUser.email !== workerLoginEmail(pendingWorker.workerId)) {
+        throw new Error('The authenticated worker session is unavailable.')
+      }
+      const profiles = await listRecords('worker_profiles', { workerId: pendingWorker.workerId })
+      const workerProfile = profiles.find((profile) => String(profile.authUid ?? '') === currentUser.uid)
+      if (!workerProfile) throw new Error('This worker profile is not linked to the signed-in Firebase account.')
+      if (String(workerProfile.pinHash ?? '') !== await hashWorkerPin(pin)) throw new Error('Incorrect 4-Digit PIN')
+      workerLoginInProgress.current = true
+      try {
+        if (workerProfile.pinAuthMode !== 'pin-derived-v1') {
+          let workerUser = currentUser
+          let previousPassword = ''
+          const nextPassword = workerAuthPassword(pin)
+          try {
+            await updatePassword(workerUser, nextPassword)
+          } catch (error: unknown) {
+            const code = typeof error === 'object' && error !== null && 'code' in error ? String(error.code) : ''
+            if (code !== 'auth/requires-recent-login') throw error
+            if (!legacyPassword) throw new LegacyWorkerPasswordRequired()
+            const credential = await signInWithEmailAndPassword(
+              auth,
+              workerLoginEmail(pendingWorker.workerId),
+              legacyPassword
+            )
+            if (credential.user.uid !== currentUser.uid) throw new Error('The signed-in Firebase account does not match this worker.')
+            workerUser = credential.user
+            previousPassword = legacyPassword
+            await updatePassword(workerUser, nextPassword)
+          }
+          const migrationBatch = writeBatch(db)
+          migrationBatch.update(doc(db, 'worker_profiles', workerProfile.id), {
+            pinAuthMode: 'pin-derived-v1',
+            updatedAt: serverTimestamp()
+          })
+          migrationBatch.update(doc(db, 'worker_directory', pendingWorker.workerId), {
+            pinAuthMode: 'pin-derived-v1',
+            updatedAt: serverTimestamp()
+          })
+          try {
+            await migrationBatch.commit()
+          } catch (migrationError: unknown) {
+            if (previousPassword) {
+              try {
+                await updatePassword(workerUser, previousPassword)
+              } catch (rollbackError: unknown) {
+                throw new Error(`${errorMessage(migrationError)} Firebase Auth password rollback failed: ${errorMessage(rollbackError)}`)
+              }
+            }
+            throw migrationError
+          }
+        }
+        workerPinValidatedUid.current = auth.currentUser?.uid ?? currentUser.uid
+        setActiveWorker(pendingWorker)
+        setRole('WORKER')
+        setPendingWorker(null)
+        setPendingWorkerPinHash('')
+        setPendingWorkerPinAuthMode('legacy')
+        setShowLanding(false)
+      } finally {
+        workerLoginInProgress.current = false
+      }
     }}
     onExit={() => { void signOutOwner() }}
   />
