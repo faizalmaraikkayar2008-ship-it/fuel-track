@@ -25,6 +25,7 @@ type FuelType = 'Petrol' | 'Diesel' | 'Power Petrol'
 const fuelTypes: FuelType[] = ['Petrol', 'Diesel', 'Power Petrol']
 const cashDenominations = [500, 200, 100, 50, 20, 10, 5, 2, 1]
 const defaultDutyPaymentNames = ['Owner GPay', 'MD Cash', 'Mattram GPay', 'CCMS'] as const
+const ownerSessionUnlockedKey = 'fueltrack_owner_unlocked'
 const pumpNames = [
   'Petrol Pump 1', 'Petrol Pump 2', 'Petrol Pump 3', 'Petrol Pump 4',
   'Diesel Pump 1', 'Diesel Pump 2', 'Diesel Pump 3', 'Diesel Pump 4',
@@ -154,7 +155,12 @@ function Landing({ onOwnerLogin, onWorker, error }: {
   )
 }
 
-function OwnerLogin({ onComplete, onBack }: { onComplete: () => void; onBack: () => void }) {
+function OwnerLogin({ onComplete, onBack, onLoginStart, onLoginEnd }: {
+  onComplete: () => void
+  onBack: () => void
+  onLoginStart: () => void
+  onLoginEnd: () => void
+}) {
   const [mobile, setMobile] = useState('')
   const [country, setCountry] = useState('+91')
   const [password, setPassword] = useState('')
@@ -175,6 +181,7 @@ function OwnerLogin({ onComplete, onBack }: { onComplete: () => void; onBack: ()
       return
     }
     setLoading(true)
+    onLoginStart()
     try {
       if (!auth || !db) throw new Error('Firebase is not configured')
       const credential = await signInWithEmailAndPassword(auth, ownerLoginEmail(mobile, country), password)
@@ -183,6 +190,16 @@ function OwnerLogin({ onComplete, onBack }: { onComplete: () => void; onBack: ()
       if (ownerRole !== 'OWNER' && ownerRole !== 'ADMIN') {
         await logout()
         throw new Error('This account is not configured for owner access.')
+      }
+      try {
+        sessionStorage.setItem(ownerSessionUnlockedKey, 'true')
+      } catch (error: unknown) {
+        try {
+          await logout()
+        } catch (logoutError: unknown) {
+          throw new Error(`${errorMessage(error)} Sign out failed: ${errorMessage(logoutError)}`)
+        }
+        throw error
       }
       onComplete()
     } catch (e: unknown) {
@@ -194,6 +211,7 @@ function OwnerLogin({ onComplete, onBack }: { onComplete: () => void; onBack: ()
         setError(errorMessage(e))
       }
     } finally {
+      onLoginEnd()
       setLoading(false)
     }
   }
@@ -4192,21 +4210,31 @@ export default function App() {
   const [workerPickerOpen, setWorkerPickerOpen] = useState(false)
   const [showLanding, setShowLanding] = useState(true)
   const [accessError, setAccessError] = useState('')
-  const [authReady, setAuthReady] = useState(!auth)
+  const [authReady, setAuthReady] = useState(!auth || sessionStorage.getItem(ownerSessionUnlockedKey) !== 'true')
+  const ownerLoginInProgress = useRef(false)
   const workerLoginInProgress = useRef(false)
   const workerPinValidatedUid = useRef('')
 
   useEffect(() => {
+    const firebaseAuth = auth
     const firestore = db
-    if (!auth || !firestore) {
+    if (!firebaseAuth) {
       setAuthReady(true)
       return
     }
     let active = true
     let validationId = 0
-    const unsubscribe = auth.onAuthStateChanged((user) => {
+    let unsubscribe: (() => void) | null = null
+    const subscribeToAuth = () => {
+      if (!active) return
+      if (!firestore) {
+        setAuthReady(true)
+        return
+      }
+      unsubscribe = firebaseAuth.onAuthStateChanged((user) => {
       const currentValidation = ++validationId
-      if (user && (workerLoginInProgress.current || workerPinValidatedUid.current === user.uid)) {
+      if (user && (ownerLoginInProgress.current || workerLoginInProgress.current ||
+        workerPinValidatedUid.current === user.uid)) {
         if (active && currentValidation === validationId) setAuthReady(true)
         return
       }
@@ -4261,6 +4289,20 @@ export default function App() {
             }
             return
           }
+          if (sessionStorage.getItem(ownerSessionUnlockedKey) !== 'true') {
+            await logout()
+            if (active && currentValidation === validationId) {
+              workerPinValidatedUid.current = ''
+              setRole(null)
+              setActiveWorker(null)
+              setPendingWorker(null)
+              setPendingWorkerPinHash('')
+              setPendingWorkerPinAuthMode('legacy')
+              setShowLanding(true)
+              setAccessError('')
+            }
+            return
+          }
           if (active && currentValidation === validationId) {
             workerPinValidatedUid.current = ''
             setRole('ADMIN')
@@ -4291,10 +4333,31 @@ export default function App() {
           if (active && currentValidation === validationId) setAuthReady(true)
         }
       })()
-    })
+      })
+    }
+
+    if (sessionStorage.getItem(ownerSessionUnlockedKey) !== 'true') {
+      void logout().catch((error: unknown) => {
+        if (active) setAccessError(`Could not clear the previous sign-in: ${errorMessage(error)}`)
+      }).finally(() => {
+        if (active) {
+          setRole(null)
+          setActiveWorker(null)
+          setPendingWorker(null)
+          setPendingWorkerPinHash('')
+          setPendingWorkerPinAuthMode('legacy')
+          setShowLanding(true)
+          setAuthReady(true)
+          subscribeToAuth()
+        }
+      })
+    } else {
+      subscribeToAuth()
+    }
+
     return () => {
       active = false
-      unsubscribe()
+      unsubscribe?.()
     }
   }, [])
 
@@ -4385,18 +4448,19 @@ export default function App() {
   }
 
   const signOutOwner = async () => {
+    sessionStorage.removeItem(ownerSessionUnlockedKey)
+    workerPinValidatedUid.current = ''
+    setRole(null)
+    setActiveWorker(null)
+    setPendingWorker(null)
+    setPendingWorkerPinHash('')
+    setPendingWorkerPinAuthMode('legacy')
+    setShowLanding(true)
+    setLoginOpen(false)
+    setWorkerPickerOpen(false)
+    setAccessError('')
     try {
       await logout()
-      workerPinValidatedUid.current = ''
-      setRole(null)
-      setActiveWorker(null)
-      setPendingWorker(null)
-      setPendingWorkerPinHash('')
-      setPendingWorkerPinAuthMode('legacy')
-      setShowLanding(true)
-      setLoginOpen(false)
-      setWorkerPickerOpen(false)
-      setAccessError('')
     } catch (error: unknown) {
       setAccessError(errorMessage(error))
     }
@@ -4404,7 +4468,10 @@ export default function App() {
 
   if (!firebaseConfigured) return <SetupScreen />
   if (!authReady) return <main className="auth-page"><div className="auth-card"><div className="spinner" />Verifying session…</div></main>
-  if (loginOpen) return <OwnerLogin onComplete={() => {
+  if (loginOpen) return <OwnerLogin
+    onLoginStart={() => { ownerLoginInProgress.current = true }}
+    onLoginEnd={() => { ownerLoginInProgress.current = false }}
+    onComplete={() => {
     setLoginOpen(false)
     setRole('ADMIN')
     setShowLanding(false)
