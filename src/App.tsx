@@ -1326,10 +1326,7 @@ function ShiftReportReceipt({ report, workerName, workerId, shiftId, shiftDate, 
   )
 }
 
-async function deleteShiftHistoryRecord(
-  shiftId: string,
-  worker?: { workerId: string; workerName: string; uid?: string }
-) {
+async function deleteShiftHistoryRecord(shiftId: string) {
   const firestore = db
   if (!firestore) throw new Error('Firebase is not configured')
   if (!shiftId) throw new Error('This history record has no linked shift ID and cannot be safely deleted.')
@@ -1340,12 +1337,7 @@ async function deleteShiftHistoryRecord(
   const snapshots = await Promise.all(shiftEntries.map((name) =>
     getDocs(query(
       collection(firestore, name),
-      where('shiftId', '==', shiftId),
-      ...(worker ? [
-        where('workerId', '==', worker.workerId),
-        where('workerName', '==', worker.workerName),
-        ...(worker.uid ? [where('uid', '==', worker.uid)] : [])
-      ] : [])
+      where('shiftId', '==', shiftId)
     ))
   ))
   const entryRefs = snapshots.flatMap((snapshot) => snapshot.docs.map((entry) => entry.ref))
@@ -1464,11 +1456,7 @@ function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: Active
         ? deleteTarget.shiftId
         : deleteTarget.status === 'In Progress' ? deleteTarget.id : ''
       if (!shiftId) throw new Error('This history record has no linked shift ID and cannot be safely deleted.')
-      const workerFilter = role === 'WORKER' ? workerRecordFilter(activeWorker) : undefined
-      if (workerFilter && typeof deleteTarget.workerId === 'string' && deleteTarget.workerId !== workerFilter.workerId) {
-        throw new Error('This shift does not belong to the selected worker profile.')
-      }
-      await deleteShiftHistoryRecord(shiftId, workerFilter)
+      await deleteShiftHistoryRecord(shiftId)
       setHistory((previous) => previous.filter((shift) => shift.id !== deleteTarget.id && shift.shiftId !== shiftId))
       if (activeShift?.id === shiftId) {
         setActiveShift(null)
