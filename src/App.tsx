@@ -2608,8 +2608,34 @@ function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: Active
         updatedAt: submittedAt
       })
       await batch.commit()
+      let ownerPushError = ''
+      try {
+        const currentUser = auth?.currentUser
+        if (!currentUser) throw new Error('The signed-in worker session is unavailable')
+        const idToken = await currentUser.getIdToken()
+        const response = await fetch('/api/notify-owner', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`
+          },
+          body: JSON.stringify({
+            shiftId: activeShift.id,
+            workerName: activeWorker.name,
+            netSales: shiftSettlement(finalReport).finalNetSales,
+            shiftDate: recordDateLabel(activeShift, 'startTime', 'createdAt')
+          })
+        })
+        if (!response.ok) throw new Error(`Owner notification request failed (HTTP ${response.status})`)
+      } catch (notificationError: unknown) {
+        ownerPushError = `Shift submitted successfully, but the owner notification could not be sent: ${errorMessage(notificationError)}`
+      }
       const draftCleanupError = removePumpDraft(activeWorker.workerId, activeShift.id)
-      if (draftCleanupError) setError(`Shift submitted successfully, but the local pump draft could not be cleared: ${draftCleanupError}`)
+      const postSubmitWarnings = [
+        draftCleanupError && `Shift submitted successfully, but the local pump draft could not be cleared: ${draftCleanupError}`,
+        ownerPushError
+      ].filter(Boolean)
+      if (postSubmitWarnings.length > 0) setError(postSubmitWarnings.join(' '))
       setActiveShift(null)
       setReport(null)
       setHistory((previous) => [{

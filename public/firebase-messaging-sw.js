@@ -20,15 +20,22 @@ if (Object.values(firebaseConfig).some((value) => typeof value !== 'string' || v
 const firebaseApp = initializeApp(firebaseConfig)
 const messaging = getMessaging(firebaseApp)
 
-onBackgroundMessage(messaging, (payload) => {
+onBackgroundMessage(messaging, async (payload) => {
   const data = payload.data ?? {}
   const notification = payload.notification ?? {}
   const title = data.title || notification.title || 'FuelTrack – Shift Completed'
   const body = data.body || notification.body || 'A worker completed their shift.'
   const url = data.clickAction || '/'
+  const displayedNotifications = await self.registration.getNotifications()
+  if (displayedNotifications.some((item) => item.title === title && item.body === body)) return
   return self.registration.showNotification(title, {
     body,
     icon: data.icon || notification.icon || '/logo-192.png',
+    badge: data.badge || '/logo-192.png',
+    vibrate: [200, 100, 200],
+    requireInteraction: true,
+    silent: false,
+    tag: data.shiftId ? `fueltrack-shift-${data.shiftId}` : undefined,
     data: { url }
   })
 })
@@ -36,7 +43,11 @@ onBackgroundMessage(messaging, (payload) => {
 self.addEventListener('notificationclick', (event) => {
   event.notification.close()
   event.waitUntil((async () => {
-    const targetUrl = new URL(event.notification.data?.url || '/', self.location.origin).href
+    const notificationData = event.notification.data ?? {}
+    const targetUrl = new URL(
+      notificationData.url || notificationData.FCM_MSG?.data?.clickAction || '/',
+      self.location.origin
+    ).href
     const windowClients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
     for (const client of windowClients) {
       if ('focus' in client) {
