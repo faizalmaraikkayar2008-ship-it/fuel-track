@@ -6,7 +6,7 @@ import {
   Menu as MenuIcon, Pencil, Printer, ShieldCheck, Trash2, Truck, UserRound, Users, WalletCards, Wrench, X
 } from 'lucide-react'
 import { signInWithEmailAndPassword } from 'firebase/auth'
-import { collection, deleteDoc, doc, getDoc, getDocs, query, serverTimestamp, where, writeBatch } from 'firebase/firestore'
+import { collection, deleteDoc, doc, getDoc, getDocs, query, runTransaction, serverTimestamp, where, writeBatch } from 'firebase/firestore'
 import InteractiveFuelPump from './InteractiveFuelPump'
 import { auth, db, firebaseConfigured } from './lib/firebase'
 import { logout } from './lib/firebase-auth'
@@ -27,12 +27,12 @@ const pumpNames = [
 
 const ownerNav = [
   ['Dashboard', '/', LayoutDashboard], ['Workers', '/workers', Users], ['Bunk Details', '/bunk', Fuel],
-  ['Fuel Price', '/fuel-price', Droplets], ['Tanker', '/lorries', Truck],
+  ['Fuel Price', '/fuel-price', Droplets], ['Account', '/lorries', Truck],
   ['Approvals', '/approvals', ShieldCheck], ['Shift History', '/shift-summary', Activity],
 ] as const
 
 const workerNav = [
-  ['Home', '/', LayoutDashboard], ['Pump Reading', '/pump-reading', Gauge], ['Tanker', '/tanker', Truck],
+  ['Home', '/', LayoutDashboard], ['Pump Reading', '/pump-reading', Gauge], ['Account', '/tanker', Truck],
   ['Expenses', '/expenses', WalletCards], ['Duty Payment', '/duty', Wrench], ['Oil Sales', '/oil-sales', Droplets],
   ['Distilled Water Sales', '/water-sales', Droplets], ['Cash Count', '/cash', Calculator],
   ['Paytm', '/paytm', WalletCards], ['Shift History', '/shift-summary', Activity],
@@ -40,7 +40,7 @@ const workerNav = [
 
 const ownerBottomNav = [
   ['Dashboard', '/', LayoutDashboard], ['Workers', '/workers', Users], ['Fuel Price', '/fuel-price', Droplets],
-  ['Bunk', '/bunk', Fuel], ['Tanker', '/lorries', Truck],
+  ['Bunk', '/bunk', Fuel], ['Account', '/lorries', Truck],
 ] as const
 
 const workerBottomNav = [
@@ -364,7 +364,7 @@ function WorkersManagement() {
 function LorryManagement() {
   const [lorries, setLorries] = useState<FirestoreRecord[]>([])
   const [editing, setEditing] = useState<FirestoreRecord | null>(null)
-  const [values, setValues] = useState({ lorryName: '', lorryNumber: '' })
+  const [values, setValues] = useState({ lorryName: '' })
   const [open, setOpen] = useState(false)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -387,10 +387,7 @@ function LorryManagement() {
 
   const beginEdit = (lorry: FirestoreRecord) => {
     setEditing(lorry)
-    setValues({
-      lorryName: String(lorry.lorryName ?? lorry.name ?? ''),
-      lorryNumber: String(lorry.lorryNumber ?? lorry.number ?? '')
-    })
+    setValues({ lorryName: String(lorry.lorryName ?? lorry.name ?? '') })
     setOpen(true)
     setError('')
     setSuccess('')
@@ -402,14 +399,14 @@ function LorryManagement() {
     setError('')
     setSuccess('')
     try {
-      const record = { lorryName: values.lorryName.trim(), lorryNumber: values.lorryNumber.trim() }
+      const record = { lorryName: values.lorryName.trim() }
       if (editing) await updateRecord('company_lorries', editing.id, record)
       else await createRecord('company_lorries', record)
       await refresh()
       setOpen(false)
       setEditing(null)
-      setValues({ lorryName: '', lorryNumber: '' })
-      setSuccess(editing ? 'Tanker lorry updated.' : 'Tanker lorry added.')
+      setValues({ lorryName: '' })
+      setSuccess(editing ? 'Account updated.' : 'Account added.')
     } catch (e: unknown) {
       setError(errorMessage(e))
     } finally {
@@ -418,7 +415,7 @@ function LorryManagement() {
   }
 
   const remove = async (lorry: FirestoreRecord) => {
-    const name = String(lorry.lorryName ?? lorry.name ?? lorry.lorryNumber ?? 'this lorry')
+    const name = String(lorry.lorryName ?? lorry.name ?? 'this account')
     if (!window.confirm(`Delete ${name}? Existing shift records will be retained.`)) return
     setError('')
     setSuccess('')
@@ -434,29 +431,27 @@ function LorryManagement() {
 
   return (
     <section className="page">
-      <div className="page-head"><div><p className="eyebrow">OWNER DASHBOARD</p><h1>Tanker Lorries</h1></div>
+      <div className="page-head"><div><p className="eyebrow">OWNER DASHBOARD</p><h1>Account Management</h1></div>
         <button className="primary compact" onClick={() => {
           setEditing(null)
-          setValues({ lorryName: '', lorryNumber: '' })
+          setValues({ lorryName: '' })
           setOpen(true)
           setError('')
           setSuccess('')
-        }}>+ Add Lorry</button>
+        }}>+ Add Account</button>
       </div>
       {error && <div className="error">{error}</div>}
       {success && <div className="success">{success}</div>}
       {open && <form className="form-card" onSubmit={(event) => { void save(event) }}>
-        <label>Lorry Name<input required value={values.lorryName} onChange={(event) => setValues({ ...values, lorryName: event.target.value })} /></label>
-        <label>Lorry Number<input required value={values.lorryNumber} onChange={(event) => setValues({ ...values, lorryNumber: event.target.value })} /></label>
+        <label>Account Name<input required value={values.lorryName} onChange={(event) => setValues({ ...values, lorryName: event.target.value })} /></label>
         <div className="form-actions"><button type="button" className="secondary" onClick={() => setOpen(false)}>Cancel</button>
-          <button className="primary compact" disabled={saving}>{saving ? 'Saving…' : editing ? 'Update Lorry' : 'Save Lorry'}</button>
+          <button className="primary compact" disabled={saving}>{saving ? 'Saving…' : 'Save'}</button>
         </div>
       </form>}
-      {loading ? <div className="empty"><div className="spinner" />Loading tanker lorries…</div> :
-        lorries.length === 0 ? <div className="empty"><h3>No tanker lorries saved</h3></div> :
+      {loading ? <div className="empty"><div className="spinner" />Loading accounts…</div> :
+        lorries.length === 0 ? <div className="empty"><h3>No accounts saved</h3></div> :
         <div className="record-list">{lorries.map((lorry) => <article className="record" key={lorry.id}>
-          <div><small>Lorry Name</small><strong>{String(lorry.lorryName ?? lorry.name ?? '—')}</strong></div>
-          <div><small>Lorry Number</small><strong>{String(lorry.lorryNumber ?? lorry.number ?? '—')}</strong></div>
+          <div><small>Account Name</small><strong>{String(lorry.lorryName ?? lorry.name ?? '—')}</strong></div>
           <div className="record-actions"><button type="button" className="secondary compact" onClick={() => beginEdit(lorry)}><Pencil size={16} /> Edit</button>
             <button type="button" className="secondary compact danger-action" onClick={() => { void remove(lorry) }}><Trash2 size={16} /> Delete</button></div>
         </article>)}</div>}
@@ -497,6 +492,83 @@ function useCurrentWorkerShift(activeWorker: ActiveWorker | null) {
   }, [activeWorker])
 
   return { shift, loading, error }
+}
+
+function dutyPaymentMergeDocumentId(shiftId: string, workerId: string, normalizedName: string) {
+  const value = `${shiftId}\u0000${workerId}\u0000${normalizedName}`
+  let hash = 2166136261
+  for (let index = 0; index < value.length; index += 1) {
+    hash = Math.imul(hash ^ value.charCodeAt(index), 16777619)
+  }
+  return `merge_${(hash >>> 0).toString(36)}`
+}
+
+async function saveWorkerDutyPayment(values: Record<string, unknown>, shift: FirestoreRecord, worker: ActiveWorker) {
+  const firestore = db
+  if (!firestore) throw new Error('Firebase is not configured')
+  const personName = String(values['Person Name'] ?? '').trim()
+  const normalizedName = personName.toLowerCase()
+  const amount = Number(values.Amount)
+  if (!personName) throw new Error('Person Name is required')
+  if (!Number.isFinite(amount) || amount < 0) throw new Error('Enter a valid amount')
+
+  const payments = collection(firestore, 'duty_payments')
+  const shiftPayments = query(
+    payments,
+    where('workerId', '==', worker.workerId),
+    where('shiftId', '==', shift.id)
+  )
+  const existingSnapshot = await getDocs(shiftPayments)
+  const candidateRefs = existingSnapshot.docs.filter((payment) => {
+    const data = payment.data()
+    return String(data['Person Name'] ?? data.personName ?? '').trim().toLowerCase() === normalizedName
+  }).map((payment) => payment.ref)
+  const mergeRef = doc(payments, dutyPaymentMergeDocumentId(shift.id, worker.workerId, normalizedName))
+  const readRefs = Array.from(new Map(
+    [...candidateRefs, mergeRef].map((reference) => [reference.path, reference])
+  ).values())
+
+  await runTransaction(firestore, async (transaction) => {
+    const snapshots = await Promise.all(readRefs.map((reference) => transaction.get(reference)))
+    const matchingPayments = snapshots.filter((payment) => {
+      if (!payment.exists()) return false
+      const data = payment.data()
+      if (!data) return false
+      const savedName = String(data['Person Name'] ?? data.personName ?? '').trim().toLowerCase()
+      return data.workerId === worker.workerId && data.shiftId === shift.id && savedName === normalizedName
+    })
+    if (matchingPayments.length > 0) {
+      const mergedAmount = matchingPayments.reduce((total, payment) => {
+        const data = payment.data() ?? {}
+        return total + Number(data.totalAmount ?? data['Total Amount'] ?? data.Amount ?? data.amount ?? data.total ?? data.Total ?? 0)
+      }, amount)
+      const existingData = matchingPayments[0].data() ?? {}
+      const update: Record<string, unknown> = {
+        'Person Name': String(existingData['Person Name'] ?? existingData.personName ?? personName).trim(),
+        Amount: mergedAmount,
+        updatedAt: serverTimestamp()
+      }
+      for (const amountField of ['amount', 'totalAmount', 'Total Amount', 'total', 'Total']) {
+        if (amountField in existingData) update[amountField] = mergedAmount
+      }
+      transaction.update(matchingPayments[0].ref, update)
+      matchingPayments.slice(1).forEach((payment) => transaction.delete(payment.ref))
+      return
+    }
+
+    const mergeSnapshot = snapshots.find((payment) => payment.ref.path === mergeRef.path)
+    if (mergeSnapshot?.exists()) throw new Error('Unable to safely merge this duty payment. Please contact the owner.')
+    transaction.set(mergeRef, {
+      ...values,
+      'Person Name': personName,
+      Amount: amount,
+      status: 'active',
+      shiftId: shift.id,
+      ...activeWorkerIdentity('WORKER', worker),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    })
+  })
 }
 
 function GenericModule({ title, collectionName, fields, role, activeWorker }: {
@@ -553,6 +625,7 @@ function GenericModule({ title, collectionName, fields, role, activeWorker }: {
         recordValues.Amount = Number(values.Amount)
       } else if (collectionName === 'duty_payments') {
         recordValues.Amount = Number(values.Amount)
+        recordValues['Person Name'] = String(values['Person Name'] ?? '').trim()
       } else if (collectionName === 'oil_sales') {
         recordValues['Number of Bottles Sold'] = Number(values['Number of Bottles Sold'])
         recordValues['Price per Bottle'] = Number(values['Price per Bottle'])
@@ -564,12 +637,17 @@ function GenericModule({ title, collectionName, fields, role, activeWorker }: {
         recordValues['Number of Bottles Sold'] = Number(values['Number of Bottles Sold'])
         recordValues['Total Amount'] = Number(values['Number of Bottles Sold']) * Number(values['Bottle Price'])
       }
-      await createRecord(collectionName, {
-        ...recordValues,
-        status: 'active',
-        ...(role === 'WORKER' && activeShift ? { shiftId: activeShift.id } : {}),
-        ...activeWorkerIdentity(role, activeWorker)
-      })
+      if (collectionName === 'duty_payments' && role === 'WORKER') {
+        if (!activeShift || !activeWorker) throw new Error('Start a new shift before adding duty payments')
+        await saveWorkerDutyPayment(recordValues, activeShift, activeWorker)
+      } else {
+        await createRecord(collectionName, {
+          ...recordValues,
+          status: 'active',
+          ...(role === 'WORKER' && activeShift ? { shiftId: activeShift.id } : {}),
+          ...activeWorkerIdentity(role, activeWorker)
+        })
+      }
       setValues({})
       setOpen(false)
       setRecords(await fetchRecords())
@@ -601,22 +679,13 @@ function GenericModule({ title, collectionName, fields, role, activeWorker }: {
               ? <input required type="date" value={values[field] || ''} onChange={(e) => setValues({ ...values, [field]: e.target.value })} />
               : collectionName === 'fuel_prices' && field === 'Price'
                 ? <input required type="number" min="0" step="0.01" value={values[field] || ''} onChange={(e) => setValues({ ...values, [field]: e.target.value })} />
-                : collectionName === 'duty_payments' && field === 'Payment Method'
-                  ? <select required value={values[field] || ''} onChange={(e) => setValues({ ...values, [field]: e.target.value })}>
-                    <option value="">Select payment method</option>
-                    {['Cash', 'GPay / UPI', 'Card', 'Bank Transfer'].map((method) => <option key={method}>{method}</option>)}
-                  </select>
-                  : <input
-                    required={!(
-                      (collectionName === 'expenses' && field === 'Description') ||
-                      (collectionName === 'duty_payments' && field === 'Work Description') ||
-                      (collectionName === 'oil_sales' && field === 'Brand')
-                    )}
+                : <input
+                    required
                     type={
                       (collectionName === 'expenses' && field === 'Date') ||
                       (collectionName === 'fuel_prices' && field === 'Effective Date')
                         ? 'date'
-                        :                         ['Amount', 'Quantity Sold', 'Price Per Litre', 'Number of Bottles Sold', 'Price per Bottle', 'Bottle Price'].includes(field) ? 'number' : 'text'
+                        : ['Amount', 'Quantity Sold', 'Price Per Litre', 'Number of Bottles Sold', 'Price per Bottle', 'Bottle Price'].includes(field) ? 'number' : 'text'
                     }
                     min={['Amount', 'Price Per Litre', 'Price per Bottle', 'Bottle Price'].includes(field) ? '0' : field === 'Number of Bottles Sold' ? '1' : undefined}
                     step={['Amount', 'Price Per Litre', 'Price per Bottle', 'Bottle Price'].includes(field) ? '0.01' : field === 'Number of Bottles Sold' ? '1' : undefined}
@@ -833,7 +902,6 @@ function recordDateLabel(record: FirestoreRecord, ...keys: string[]) {
 type TankerVehicleGroup = {
   key: string
   lorryName: string
-  lorryNumber: string
   entries: FirestoreRecord[]
   totalLitres: number
   totalAmount: number
@@ -842,16 +910,14 @@ type TankerVehicleGroup = {
 function groupTankerEntries(entries: FirestoreRecord[]): TankerVehicleGroup[] {
   const groups = new Map<string, TankerVehicleGroup>()
   entries.forEach((record) => {
-    const lorryName = String(record.lorryName ?? record.name ?? 'Unknown Lorry').trim() || 'Unknown Lorry'
-    const lorryNumber = String(record.lorryNumber ?? record.number ?? '').trim()
+    const lorryName = String(record.lorryName ?? record.name ?? 'Unknown Account').trim() || 'Unknown Account'
     const lorryId = String(record.lorryId ?? '').trim()
     const key = lorryId
       ? `id:${lorryId}`
-      : `name:${lorryName.toLocaleLowerCase()}|number:${lorryNumber.toLocaleLowerCase()}`
+      : `name:${lorryName.toLowerCase()}`
     const group = groups.get(key) ?? {
       key,
       lorryName,
-      lorryNumber,
       entries: [],
       totalLitres: 0,
       totalAmount: 0
@@ -875,7 +941,7 @@ function formatTankerLitres(value: number) {
   return new Intl.NumberFormat('en-IN', { maximumFractionDigits: 3 }).format(value)
 }
 
-function TankerVehicleBreakdown({ entries, emptyMessage = 'No tanker deliveries recorded.' }: {
+function TankerVehicleBreakdown({ entries, emptyMessage = 'No account deliveries recorded.' }: {
   entries: FirestoreRecord[]
   emptyMessage?: string
 }) {
@@ -894,7 +960,7 @@ function TankerVehicleBreakdown({ entries, emptyMessage = 'No tanker deliveries 
             .map((record) => formatTankerLitres(recordNumber(record, 'litres', 'Litres')))
             .join(' + ')
           return <article className="tanker-vehicle-card" key={vehicle.key}>
-            <h4>{vehicle.lorryName}{vehicle.lorryNumber ? ` · ${vehicle.lorryNumber}` : ''}</h4>
+            <h4>{vehicle.lorryName}</h4>
             <ol className="tanker-entry-list">
               {vehicle.entries.map((record, index) => <li key={record.id}>
                 <div>
@@ -912,7 +978,7 @@ function TankerVehicleBreakdown({ entries, emptyMessage = 'No tanker deliveries 
           </article>
         })}
       <div className="tanker-grand-total">
-        <strong>All Tankers Grand Total</strong>
+        <strong>All Accounts Grand Total</strong>
         <span>Total Litres: {litreExpression} = {formatTankerLitres(totalLitres)} Litres</span>
         <span>Total Amount: ₹{totalAmount.toFixed(2)}</span>
       </div>
@@ -1499,11 +1565,11 @@ async function exportShiftPdf(report: ShiftReportSnapshot, details: {
     ['Pump Readings', report.pumpReadings, (record) =>
       `${String(record.pumpName ?? record.pump ?? 'Pump')}: Opening ${recordNumber(record, 'openingReading', 'opening')}, Closing ${recordNumber(record, 'closingReading', 'closing')}, Total ${recordNumber(record, 'totalLitres').toFixed(3)} L, Deduction ${recordNumber(record, 'deductionLitres')} L, Net ${recordNumber(record, 'netLitres').toFixed(3)} L, Fuel ${recordNumber(record, 'fuelPrice').toFixed(2)}, Sales INR ${recordAmount(record).toFixed(2)}`],
     ['Expenses', report.expenses, (record) =>
-      `${String(record.Category ?? record.category ?? 'Expense')} | INR ${recordAmount(record).toFixed(2)} | ${String(record.Description ?? '')}`],
+      `${String(record.Category ?? record.category ?? 'Expense')} | INR ${recordAmount(record).toFixed(2)}`],
     ['Duty Payments', report.dutyPayments, (record) =>
-      `${String(record['Person Name'] ?? record.personName ?? 'Duty')} | ${String(record['Payment Method'] ?? record.paymentMethod ?? '')} | INR ${recordAmount(record).toFixed(2)}`],
+      `${String(record['Person Name'] ?? record.personName ?? 'Duty')} | INR ${recordAmount(record).toFixed(2)}`],
     ['Oil Sales', report.oilSales, (record) =>
-      `${String(record['Oil Name'] ?? 'Oil')} ${String(record.Brand ?? '')} | ${recordNumber(record, 'Number of Bottles Sold', 'Quantity Sold')} bottles | INR ${recordAmount(record).toFixed(2)}`],
+      `${String(record['Oil Name'] ?? 'Oil')} | ${recordNumber(record, 'Number of Bottles Sold', 'Quantity Sold')} bottles | INR ${recordAmount(record).toFixed(2)}`],
     ['Distilled Water Sales', report.waterSales, (record) =>
       `${String(record['Product Name'] ?? 'Water')} | ${recordNumber(record, 'Number of Bottles Sold', 'Number of Bottles')} bottles | INR ${recordAmount(record).toFixed(2)}`]
   ]
@@ -1512,22 +1578,22 @@ async function exportShiftPdf(report: ShiftReportSnapshot, details: {
     if (records.length === 0) write('No entries')
     records.forEach((record) => write(format(record)))
   })
-  write('Tanker / Lorry Vehicle Breakdown', true)
+  write('Account Breakdown', true)
   const tankerGroups = groupTankerEntries(report.tankerEntries)
   if (tankerGroups.length === 0) write('No entries')
   tankerGroups.forEach((vehicle) => {
-    write(`${vehicle.lorryName}${vehicle.lorryNumber ? ` / ${vehicle.lorryNumber}` : ''}`, true)
+    write(vehicle.lorryName, true)
     vehicle.entries.forEach((record, index) => write(
       `Entry ${index + 1}: ${formatTankerLitres(recordNumber(record, 'litres', 'Litres'))} L | ${String(record.fuelType ?? 'Fuel')} | INR ${recordAmount(record).toFixed(2)} | ${recordDateLabel(record, 'createdAt', 'timestamp')}`
     ))
     const litreExpression = vehicle.entries
       .map((record) => formatTankerLitres(recordNumber(record, 'litres', 'Litres')))
       .join(' + ')
-    write(`Vehicle Summary: ${litreExpression} = ${formatTankerLitres(vehicle.totalLitres)} L | INR ${vehicle.totalAmount.toFixed(2)}`)
+    write(`Account Summary: ${litreExpression} = ${formatTankerLitres(vehicle.totalLitres)} L | INR ${vehicle.totalAmount.toFixed(2)}`)
   })
   const allTankerLitres = report.tankerEntries.reduce((sum, record) => sum + recordNumber(record, 'litres', 'Litres'), 0)
   const allTankerAmount = rupees(report.tankerEntries.reduce((sum, record) => sum + recordAmount(record), 0))
-  write(`All Tankers Grand Total: ${formatTankerLitres(allTankerLitres)} L | INR ${allTankerAmount.toFixed(2)}`, true)
+  write(`All Accounts Grand Total: ${formatTankerLitres(allTankerLitres)} L | INR ${allTankerAmount.toFixed(2)}`, true)
   write('Cash Denomination', true)
   const latestCash = report.cashEntries[0]
   const denominations = typeof latestCash?.denominations === 'object' && latestCash.denominations !== null
@@ -1584,16 +1650,16 @@ function ShiftReportReceipt({ report, workerName, workerId, shiftId, shiftDate, 
     `${String(record.pumpName ?? record.pump ?? 'Pump')} | ${recordNumber(record, 'openingReading', 'opening')} → ${recordNumber(record, 'closingReading', 'closing')} | Total ${recordNumber(record, 'totalLitres').toFixed(3)} L | Deduction ${recordNumber(record, 'deductionLitres')} L | Net ${recordNumber(record, 'netLitres', 'litres').toFixed(3)} L × ₹${recordNumber(record, 'fuelPrice', 'ratePerLitre').toFixed(2)} = ₹${recordAmount(record).toFixed(2)}`
   )
   const oilLines = report.oilSales.map((record) =>
-    `${String(record['Oil Name'] ?? record.itemName ?? 'Oil item')} ${String(record.Brand ?? '')} | ${recordNumber(record, 'Number of Bottles Sold', 'Quantity Sold')} bottles × ₹${recordNumber(record, 'Price per Bottle', 'Price Per Litre', 'price').toFixed(2)} = ₹${recordAmount(record).toFixed(2)}`
+    `${String(record['Oil Name'] ?? record.itemName ?? 'Oil item')} | ${recordNumber(record, 'Number of Bottles Sold', 'Quantity Sold')} bottles × ₹${recordNumber(record, 'Price per Bottle', 'Price Per Litre', 'price').toFixed(2)} = ₹${recordAmount(record).toFixed(2)}`
   )
   const waterLines = report.waterSales.map((record) =>
     `${String(record['Product Name'] ?? record.itemName ?? 'Water item')} | ${recordNumber(record, 'Number of Bottles Sold', 'Number of Bottles')} bottles × ₹${recordNumber(record, 'Bottle Price', 'price').toFixed(2)} = ₹${recordAmount(record).toFixed(2)}`
   )
   const expenseLines = report.expenses.map((record) =>
-    `${String(record.Category ?? record.category ?? 'Expense')} | ${String(record.Description ?? record.description ?? '—')} | ₹${recordAmount(record).toFixed(2)}`
+    `${String(record.Category ?? record.category ?? 'Expense')} | ₹${recordAmount(record).toFixed(2)}`
   )
   const dutyLines = report.dutyPayments.map((record) =>
-    `${String(record['Person Name'] ?? record.personName ?? 'Duty')} | ${String(record['Payment Method'] ?? record.paymentMethod ?? '—')} | ₹${recordAmount(record).toFixed(2)}`
+    `${String(record['Person Name'] ?? record.personName ?? 'Duty')} | ₹${recordAmount(record).toFixed(2)}`
   )
   const latestCash = report.cashEntries[0]
   const denominations = typeof latestCash?.denominations === 'object' && latestCash.denominations !== null
@@ -1612,7 +1678,7 @@ function ShiftReportReceipt({ report, workerName, workerId, shiftId, shiftDate, 
       <div className="receipt-sections">
         {lineSection('Pump Sales', pumpLines, report.totals.pumpSales)}
         {includeTankerBreakdown && <section className="receipt-section">
-          <h3>Tanker / Lorry Breakdown</h3>
+          <h3>Account Breakdown</h3>
           <TankerVehicleBreakdown entries={report.tankerEntries} />
         </section>}
         {lineSection('Oil Sales', oilLines, report.totals.oilSales)}
@@ -1650,7 +1716,7 @@ function ShiftReportReceipt({ report, workerName, workerId, shiftId, shiftDate, 
         <div><span>Paytm Collection</span><strong>₹{report.totals.paytmCollection.toFixed(2)}</strong></div>
         <div><span>Total Accounted (Cash + Paytm)</span><strong>₹{report.totals.totalAccounted.toFixed(2)}</strong></div>
         <div><span>Cash + Paytm Reconciliation</span><strong>{accountDifferenceLabel}</strong></div>
-        <div><span>Total Tanker Entries</span><strong>₹{report.totals.tankerAmount.toFixed(2)}</strong></div>
+        <div><span>Total Account Entries</span><strong>₹{report.totals.tankerAmount.toFixed(2)}</strong></div>
         <div><span>Expected Cash</span><strong>₹{report.totals.expectedCash.toFixed(2)}</strong></div>
         <div><span>Cash Count vs Expected Cash</span><strong>{cashDifferenceLabel}</strong></div>
         <div><span>Expected Paytm</span><strong>₹{report.totals.expectedPaytm.toFixed(2)}</strong></div>
@@ -2000,7 +2066,7 @@ function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: Active
                   ? 'Balanced'
                   : `${report.totals.reconciliationDifference > 0 ? 'Excess' : 'Shortage'} ₹${Math.abs(report.totals.reconciliationDifference).toFixed(2)}`}</strong></div>
               </div>
-              <TankerVehicleBreakdown entries={report.tankerEntries} emptyMessage="No tanker entries are recorded for this shift." />
+              <TankerVehicleBreakdown entries={report.tankerEntries} emptyMessage="No account entries are recorded for this shift." />
               {isEditing && editDraft && <form className="form-card shift-edit-form no-print" onSubmit={(event) => {
                 event.preventDefault()
                 void saveHistoryChanges(shift)
@@ -2031,8 +2097,6 @@ function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: Active
                           onChange={(event) => updateDraftRecord('expenses', index, { Category: event.target.value })} /></label>
                         <label>Amount<input type="number" min="0" step="0.01" value={recordNumber(record, 'Amount', 'amount', 'totalAmount', 'Total Amount')}
                           onChange={(event) => updateDraftRecord('expenses', index, { Amount: Math.max(0, Number(event.target.value)) })} /></label>
-                        <label>Description<input value={String(record.Description ?? record.description ?? '')}
-                          onChange={(event) => updateDraftRecord('expenses', index, { Description: event.target.value })} /></label>
                       </div>
                     </fieldset>)}
                 </section>
@@ -2046,10 +2110,6 @@ function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: Active
                           onChange={(event) => updateDraftRecord('dutyPayments', index, { 'Person Name': event.target.value })} /></label>
                         <label>Amount<input type="number" min="0" step="0.01" value={recordNumber(record, 'Amount', 'amount', 'totalAmount', 'Total Amount')}
                           onChange={(event) => updateDraftRecord('dutyPayments', index, { Amount: Math.max(0, Number(event.target.value)) })} /></label>
-                        <label>Payment Method<input value={String(record['Payment Method'] ?? record.paymentMethod ?? '')}
-                          onChange={(event) => updateDraftRecord('dutyPayments', index, { 'Payment Method': event.target.value })} /></label>
-                        <label>Work Description<input value={String(record['Work Description'] ?? record.description ?? '')}
-                          onChange={(event) => updateDraftRecord('dutyPayments', index, { 'Work Description': event.target.value })} /></label>
                       </div>
                     </fieldset>)}
                 </section>
@@ -2400,8 +2460,8 @@ function Dashboard({ role, activeWorker }: { role: Role; activeWorker: ActiveWor
       </div><button className="icon-button" aria-label="Notifications"><Bell /></button></div>
       <div className="stats-grid">{cards.map(([label, value]) => <article className="stat" key={label}><span>{label}</span><strong>{value}</strong></article>)}</div>
       {!isWorker && <section className="panel">
-        <h2>Today's Approved Tanker Totals</h2>
-        <TankerVehicleBreakdown entries={todaysApprovedTankerEntries} emptyMessage="No approved tanker entries today." />
+        <h2>Today's Approved Account Totals</h2>
+        <TankerVehicleBreakdown entries={todaysApprovedTankerEntries} emptyMessage="No approved account entries today." />
       </section>}
       {isWorker
         ? <>
@@ -2587,7 +2647,6 @@ function PumpReading({ role, activeWorker }: { role: Role; activeWorker: ActiveW
 function TankerEntry({ role, activeWorker }: { role: Role; activeWorker: ActiveWorker | null }) {
   const [lorryId, setLorryId] = useState('')
   const [lorryName, setLorryName] = useState('')
-  const [lorryNumber, setLorryNumber] = useState('')
   const [fuelType, setFuelType] = useState<FuelType>('Diesel')
   const [litresValue, setLitresValue] = useState('')
   const [lorries, setLorries] = useState<FirestoreRecord[]>([])
@@ -2655,15 +2714,14 @@ function TankerEntry({ role, activeWorker }: { role: Role; activeWorker: ActiveW
     setSuccess('')
     setSaving(true)
     try {
-      if (role === 'WORKER' && !activeShift) throw new Error('Start a new shift before adding tanker entries')
+      if (role === 'WORKER' && !activeShift) throw new Error('Start a new shift before adding account entries')
       if (role === 'WORKER' && !activeWorker?.workerId) throw new Error('The selected worker profile is unavailable')
-      if (!lorryId || !lorryName) throw new Error('Select a company lorry')
+      if (!lorryId || !lorryName) throw new Error('Select an account')
       if (!price.trim() || !Number.isFinite(numericPrice) || numericPrice < 0) throw new Error('Enter a valid price per litre')
       if (!Number.isFinite(numericLitres) || numericLitres <= 0) throw new Error('Enter a valid number of litres')
       await createRecord('tanker_entries', {
         lorryId,
         lorryName,
-        lorryNumber,
         fuelType,
         ratePerLitre: numericPrice,
         fuelPriceSnapshot: { ...shiftPrices },
@@ -2688,32 +2746,29 @@ function TankerEntry({ role, activeWorker }: { role: Role; activeWorker: ActiveW
 
   return (
     <section className="page">
-      <div className="page-head"><div><p className="eyebrow">TANKER / COMPANY LORRY CREDIT</p><h1>Record Fuel Delivery</h1></div></div>
+      <div className="page-head"><div><p className="eyebrow">ACCOUNT FUEL CREDIT</p><h1>Record Fuel Delivery</h1></div></div>
       <section className="panel">
-        <div className="page-head"><h2>All Tanker Lorries List</h2>
-          {role === 'ADMIN' && <NavLink className="secondary compact lorry-manage-link" to="/lorries">Manage Lorries</NavLink>}
+        <div className="page-head"><h2>All Accounts</h2>
+          {role === 'ADMIN' && <NavLink className="secondary compact lorry-manage-link" to="/lorries">Manage Accounts</NavLink>}
         </div>
-        {loading && lorries.length === 0 ? <div className="muted">Loading lorries…</div> :
-          lorries.length === 0 ? <div className="empty compact-empty">No company lorries have been added yet.</div> :
+        {loading && lorries.length === 0 ? <div className="muted">Loading accounts…</div> :
+          lorries.length === 0 ? <div className="empty compact-empty">No accounts have been added yet.</div> :
           <div className="lorry-card-list">
           {lorries.map((record) => {
             const name = String(record.lorryName ?? record.name ?? '')
-            const number = String(record.lorryNumber ?? record.number ?? '')
             const selected = lorryId === record.id
             return <button type="button" className={`lorry-card${selected ? ' active' : ''}`} key={record.id} aria-pressed={selected} onClick={() => {
               setLorryId(record.id)
               setLorryName(name)
-              setLorryNumber(number)
             }}>
-              <strong>{name || 'Unnamed lorry'}</strong>
-              <small>{number || 'Vehicle number not set'}</small>
+              <strong>{name || 'Unnamed account'}</strong>
             </button>
           })}
           </div>}
-        {!lorryName && <small className="muted">Tap a saved lorry name/number above.</small>}
+        {!lorryName && <small className="muted">Tap an account name above.</small>}
       </section>
       <form className="form-card" onSubmit={saveEntry}>
-        <label>Selected Lorry<input readOnly required value={`${lorryName}${lorryNumber ? ` · ${lorryNumber}` : ''}`} placeholder="Select a company lorry above" /></label>
+        <label>Selected Account<input readOnly required value={lorryName} placeholder="Select an account above" /></label>
         <label>Fuel Type<select value={fuelType} onChange={(e) => {
           const selectedFuelType = fuelTypeFromValue(e.target.value)
           if (selectedFuelType) setFuelType(selectedFuelType)
@@ -2725,12 +2780,12 @@ function TankerEntry({ role, activeWorker }: { role: Role; activeWorker: ActiveW
         {shiftError && <div className="error">{shiftError}</div>}
         {error && <div className="error">{error}</div>}
         {success && <div className="success">{success}</div>}
-        <button className="primary" disabled={saving || (role === 'WORKER' && (!activeShift || shiftLoading)) || !lorryName || !price.trim() || !litresValue || !Number.isFinite(numericPrice) || numericPrice < 0 || !Number.isFinite(numericLitres) || numericLitres <= 0}>{saving ? 'Saving…' : 'Save Tanker Entry'}</button>
+        <button className="primary" disabled={saving || (role === 'WORKER' && (!activeShift || shiftLoading)) || !lorryName || !price.trim() || !litresValue || !Number.isFinite(numericPrice) || numericPrice < 0 || !Number.isFinite(numericLitres) || numericLitres <= 0}>{saving ? 'Saving…' : 'Save Account Entry'}</button>
       </form>
       <section className="panel">
-        <h2>Current Shift Tanker Entries</h2>
+        <h2>Current Shift Account Entries</h2>
         {loading ? <div className="empty compact-empty"><div className="spinner" />Loading entries…</div> :
-          <TankerVehicleBreakdown entries={entries} emptyMessage="No tanker entries yet for this shift." />}
+          <TankerVehicleBreakdown entries={entries} emptyMessage="No account entries yet for this shift." />}
       </section>
     </section>
   )
@@ -3070,13 +3125,13 @@ function AppShell({ role, activeWorker, onExit, onLogout, sessionError }: {
           <Route path="/fuel-price" element={<FuelPriceManagement />} />
           <Route path="/pumps" element={<GenericModule title="Pumps" collectionName="pumps" fields={['Pump Name', 'Fuel Type', 'Status']} role={role} activeWorker={activeWorker} />} />
           <Route path="/approvals" element={<OwnerApprovals />} />
-          <Route path="/expenses" element={<GenericModule title="Expenses" collectionName="expenses" fields={['Category', 'Amount', 'Description']} role={role} activeWorker={activeWorker} />} />
-          <Route path="/duty" element={<GenericModule title="Duty Payments" collectionName="duty_payments" fields={['Person Name', 'Work Description', 'Amount', 'Payment Method']} role={role} activeWorker={activeWorker} />} />
+          <Route path="/expenses" element={<GenericModule title="Expenses" collectionName="expenses" fields={['Category', 'Amount']} role={role} activeWorker={activeWorker} />} />
+          <Route path="/duty" element={<GenericModule title="Duty Payments" collectionName="duty_payments" fields={['Person Name', 'Amount']} role={role} activeWorker={activeWorker} />} />
           <Route path="/reports" element={<GenericModule title="Reports" collectionName="audit_logs" fields={['Report Type', 'Date From', 'Date To']} role={role} activeWorker={activeWorker} />} />
           <Route path="/notifications" element={<GenericModule title="Notifications" collectionName="notifications" fields={['Title', 'Message', 'Read Status']} role={role} activeWorker={activeWorker} />} />
           <Route path="/settings" element={<GenericModule title="Settings" collectionName="settings" fields={['Setting', 'Value']} role={role} activeWorker={activeWorker} />} />
           <Route path="/tanker" element={<TankerEntry role={role} activeWorker={activeWorker} />} />
-          <Route path="/oil-sales" element={<GenericModule title="Oil Sales" collectionName="oil_sales" fields={['Oil Name', 'Brand', 'Number of Bottles Sold', 'Price per Bottle']} role={role} activeWorker={activeWorker} />} />
+          <Route path="/oil-sales" element={<GenericModule title="Oil Sales" collectionName="oil_sales" fields={['Oil Name', 'Number of Bottles Sold', 'Price per Bottle']} role={role} activeWorker={activeWorker} />} />
           <Route path="/water-sales" element={<GenericModule title="Distilled Water Sales" collectionName="distilled_water_sales" fields={['Product Name', 'Number of Bottles Sold', 'Bottle Price']} role={role} activeWorker={activeWorker} />} />
           <Route path="/pump-reading" element={<PumpReading role={role} activeWorker={activeWorker} />} />
           <Route path="/cash" element={<Cash role={role} activeWorker={activeWorker} />} />
