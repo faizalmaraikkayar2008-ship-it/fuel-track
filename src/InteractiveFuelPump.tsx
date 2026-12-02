@@ -2,10 +2,10 @@ import { useEffect, useRef } from 'react'
 
 const VIEW_WIDTH = 680
 const VIEW_HEIGHT = 360
-const OUTLET_X = 310
+const OUTLET_X = 430
 const OUTLET_Y = 185
-const ATTENDANT_HAND_X = 386
-const ATTENDANT_HAND_Y = 198
+const NOZZLE_PIVOT_X = 506
+const NOZZLE_PIVOT_Y = 198
 const NOZZLE_SCALE = 0.45
 const NOZZLE_AIM_ANGLE = -30
 const IDLE_ANGLE = -145
@@ -40,8 +40,8 @@ export default function InteractiveFuelPump() {
       if (!svg) return
       const bounds = svg.getBoundingClientRect()
       if (!bounds.width || !bounds.height) return
-      const anchorX = bounds.left + (ATTENDANT_HAND_X / VIEW_WIDTH) * bounds.width
-      const anchorY = bounds.top + (ATTENDANT_HAND_Y / VIEW_HEIGHT) * bounds.height
+      const anchorX = bounds.left + (NOZZLE_PIVOT_X / VIEW_WIDTH) * bounds.width
+      const anchorY = bounds.top + (NOZZLE_PIVOT_Y / VIEW_HEIGHT) * bounds.height
       const dx = (clientX - anchorX) * (VIEW_WIDTH / bounds.width)
       const dy = (clientY - anchorY) * (VIEW_HEIGHT / bounds.height)
       const target = targetRef.current
@@ -95,7 +95,7 @@ export default function InteractiveFuelPump() {
         : normalizedAngle - NOZZLE_AIM_ANGLE
       nozzleRef.current?.setAttribute(
         'transform',
-        `translate(${ATTENDANT_HAND_X} ${ATTENDANT_HAND_Y}) rotate(${nozzleRotation.toFixed(1)}) scale(${flipHorizontally ? -NOZZLE_SCALE : NOZZLE_SCALE} ${NOZZLE_SCALE})`
+        `translate(${NOZZLE_PIVOT_X} ${NOZZLE_PIVOT_Y}) rotate(${nozzleRotation.toFixed(1)}) scale(${flipHorizontally ? -NOZZLE_SCALE : NOZZLE_SCALE} ${NOZZLE_SCALE})`
       )
       animationFrame = window.requestAnimationFrame(draw)
     }
@@ -132,7 +132,7 @@ export default function InteractiveFuelPump() {
       viewBox={`0 0 ${VIEW_WIDTH} ${VIEW_HEIGHT}`}
       preserveAspectRatio="xMidYMid meet"
       role="img"
-      aria-label="FuelTrack IndianOil-style dispenser with an attendant holding an interactive green nozzle."
+      aria-label="Centered FuelTrack IndianOil-style dispenser with an interactive green nozzle."
     >
       <defs>
         <linearGradient id="pump-body" x1="0" x2="1" y1="0" y2="1">
@@ -171,13 +171,14 @@ export default function InteractiveFuelPump() {
         </filter>
       </defs>
 
-      <ellipse cx="220" cy="329" rx="132" ry="13" fill="#183454" opacity=".1" />
-      <g filter="url(#pump-shadow)">
+      <ellipse cx="340" cy="329" rx="132" ry="13" fill="#183454" opacity=".1" />
+      <g transform="translate(120 0)" filter="url(#pump-shadow)">
         <rect x="121" y="52" width="191" height="264" rx="16" fill="url(#pump-body)" stroke="#aeb9c4" strokeWidth="3" />
         <path d="M127 72h9v229h-9zM297 72h9v229h-9z" fill="#c6ced7" opacity=".8" />
 
         <rect x="108" y="32" width="224" height="48" rx="11" fill="url(#pump-canopy)" stroke="#aeb9c4" strokeWidth="2" />
         <rect x="116" y="39" width="208" height="30" rx="6" fill="#fbfcfd" stroke="#d0d7df" />
+        <text x="220" y="58" textAnchor="middle" fill="#1e3a8a" fontSize="13" fontWeight="900" letterSpacing="2">SGLT</text>
         <path d="M121 64h198v5H121z" fill="#f97316" />
         <path d="M121 69h198v3H121z" fill="#183b69" />
         <path d="M123 76h193v7H123z" fill="#e1e6eb" />
@@ -206,51 +207,11 @@ export default function InteractiveFuelPump() {
         <path d="M138 313h164" stroke="#aeb9c4" strokeWidth="3" strokeLinecap="round" />
       </g>
 
-      <ellipse cx="498" cy="329" rx="60" ry="11" fill="#183454" opacity=".1" />
-      <g>
-        <path d="M467 220h68l-3 75q-1 6-7 6h-13q-6 0-6-7l-4-46-5 46q0 7-6 7h-13q-6 0-7-6Z" fill="#cbb382" stroke="#bfa36f" strokeWidth="2" />
-        <path d="M474 236v52M516 236v52" stroke="#bfa36f" strokeWidth="2" opacity=".8" />
-        <path d="M470 295h23l-2 17q-1 6-8 6h-18q-5 0-4-5l4-12q1-5 5-6ZM506 295h22l7 14q2 5-3 8h-18q-6 0-7-6Z" fill="#18181b" />
-        <path d="M456 135q11-12 28-13h34q17 2 25 15l-4 86q-1 9-10 9h-59q-10 0-11-9Z" fill="#f97316" stroke="#ea580c" strokeWidth="2" />
-        <path d="M466 139q9-8 18-8l-1 18 17 10 17-10-2-18q11 1 19 9l-3 79h-64Z" fill="#f97316" />
-        <path d="m483 132 17 16 17-16-3 23-14 9-14-9Z" fill="#d6c39c" />
-        <path d="M458 148q-7 7-13 13l9 12 16-14-5-11Z" fill="#f97316" stroke="#ea580c" strokeWidth="2" />
-        <path d="M453 166q-16 13-34 25l-26 8" fill="none" stroke="#b97856" strokeWidth="13" strokeLinecap="round" strokeLinejoin="round" />
-        <path d="M454 158q-9 5-15 13" fill="none" stroke="#f97316" strokeWidth="17" strokeLinecap="round" />
-        <path d="m442 170-9 8 7 8 9-7Z" fill="#d6c39c" stroke="#bfa36f" strokeWidth="1.5" />
-        <path d="M449 168q-16 13-30 22" fill="none" stroke="#f1c5a5" strokeWidth="10" strokeLinecap="round" />
-        <path d="M528 147q10 8 14 20" fill="none" stroke="#f97316" strokeWidth="17" strokeLinecap="round" />
-        <path d="m536 160 9 5-8 9-8-6Z" fill="#d6c39c" stroke="#bfa36f" strokeWidth="1.5" />
-        <path d="M541 169q7 12 4 30l-1 6q-1 6-7 6t-6-7l1-17-5-11Z" fill="#f1c5a5" stroke="#b97856" strokeWidth="2" strokeLinejoin="round" />
-        <rect x="471" y="218" width="56" height="8" rx="2" fill="#1e293b" />
-        <rect x="493" y="218.5" width="12" height="7" rx="1.5" fill="#cbd5e1" stroke="#64748b" strokeWidth="1" />
-        <circle cx="499" cy="222" r="1.5" fill="#f97316" />
-        <path d="M495 222h8v1h-8z" fill="#183b69" />
-        <path d="M472 168h19v20h-19z" fill="#ea580c" stroke="#d6c39c" strokeWidth="1.5" />
-        <path d="M472 168h19v5h-19z" fill="#d6c39c" />
-        <circle cx="481.5" cy="181" r="4" fill="#f97316" />
-        <path d="M477.5 180h8v2h-8z" fill="#183b69" />
-        <path d="M500 164v49" stroke="#ea580c" strokeWidth="2" />
-        <circle cx="500" cy="176" r="1.7" fill="#d6c39c" />
-        <circle cx="500" cy="190" r="1.7" fill="#d6c39c" />
-        <circle cx="500" cy="204" r="1.7" fill="#d6c39c" />
-        <path d="M477 220h13" stroke="#bfa36f" strokeWidth="2" />
-        <path d="M483 123v13l17 12 17-12v-15" fill="#efc1a0" />
-        <path d="M476 102q0-26 25-27 24 2 25 27v10q-2 22-25 23-23-1-25-23Z" fill="#efc1a0" stroke="#a96c4b" strokeWidth="2" />
-        <path d="M477 105q-3-31 23-33 25 1 27 31l-9-9q-18-11-33 2l-5 11Z" fill="#292322" />
-        <path d="M470 82q3-18 29-20 27 2 32 21l-8 5h-46Z" fill="#d6c39c" stroke="#bfa36f" strokeWidth="2" />
-        <path d="M472 82h57v7h-57z" fill="#bfa36f" />
-        <circle cx="502" cy="75" r="5" fill="#f97316" stroke="#b35b0a" strokeWidth="1" />
-        <path d="M498 74h8v2h-8z" fill="#183b69" />
-        <path d="M487 106h5M511 106h5" stroke="#263445" strokeWidth="2" strokeLinecap="round" />
-        <path d="M496 117q7 5 14 0" fill="none" stroke="#8f4e3b" strokeWidth="2" strokeLinecap="round" />
-      </g>
-
-      <path d={`M ${OUTLET_X} ${OUTLET_Y} C 334 187 356 205 ${ATTENDANT_HAND_X} ${ATTENDANT_HAND_Y}`} fill="none" stroke="#1e293b" strokeWidth="2.5" strokeLinecap="round" />
+      <path d={`M ${OUTLET_X} ${OUTLET_Y} C 454 187 478 198 ${NOZZLE_PIVOT_X} ${NOZZLE_PIVOT_Y}`} fill="none" stroke="#1e293b" strokeWidth="2.5" strokeLinecap="round" />
       <circle cx={OUTLET_X} cy={OUTLET_Y} r="12" fill="#334155" stroke="#94a3b8" strokeWidth="3" />
       <circle cx={OUTLET_X} cy={OUTLET_Y} r="5" fill="#111827" />
 
-      <g ref={nozzleRef} transform={`translate(${ATTENDANT_HAND_X} ${ATTENDANT_HAND_Y}) rotate(${IDLE_ROTATION}) scale(${IDLE_FLIP ? -NOZZLE_SCALE : NOZZLE_SCALE} ${NOZZLE_SCALE})`}>
+      <g ref={nozzleRef} transform={`translate(${NOZZLE_PIVOT_X} ${NOZZLE_PIVOT_Y}) rotate(${IDLE_ROTATION}) scale(${IDLE_FLIP ? -NOZZLE_SCALE : NOZZLE_SCALE} ${NOZZLE_SCALE})`}>
         <path d="M73-57c8-8 12-17 22-21l14 8q4 2 7 3l-3 7-13-7c-5-2-10 2-14 9l-7 10Z" fill="url(#nozzle-chrome)" stroke="#64748b" strokeWidth="2" strokeLinejoin="round" />
         <path d="m78-61 3-5 3 4 3-5 3 4 3-5 3 4 3-4" fill="none" stroke="#64748b" strokeWidth="2.5" strokeLinecap="round" />
         <path d="m111-69 7 3-3 6-7-4Z" fill="#334155" stroke="#e2e8f0" strokeWidth="1.5" strokeLinejoin="round" />
@@ -264,7 +225,6 @@ export default function InteractiveFuelPump() {
         <circle cx="0" cy="0" r="7" fill="#475569" stroke="#cbd5e1" strokeWidth="2" />
         <circle cx="0" cy="0" r="3" fill="#1e293b" stroke="#0f172a" strokeWidth="1" />
       </g>
-      <path d="M379 194q5-6 10-2l5 4q2 3-1 5l-6 3q-5 0-9-4-2-3 1-6Z" fill="#efc1a0" stroke="#b97856" strokeWidth="1.5" strokeLinejoin="round" />
     </svg>
   )
 }
