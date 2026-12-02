@@ -1326,27 +1326,36 @@ function ShiftReportReceipt({ report, workerName, workerId, shiftId, shiftDate, 
   )
 }
 
-async function deleteShiftHistoryRecord(approval: FirestoreRecord) {
+async function deleteShiftHistoryRecord(
+  shiftId: string,
+  worker?: { workerId: string; workerName: string; uid?: string }
+) {
   const firestore = db
   if (!firestore) throw new Error('Firebase is not configured')
-  const shiftId = typeof approval.shiftId === 'string' ? approval.shiftId : ''
   if (!shiftId) throw new Error('This history record has no linked shift ID and cannot be safely deleted.')
   const shiftEntries = [
     'pump_readings', 'tanker_entries', 'expenses', 'duty_payments',
-    'oil_sales', 'distilled_water_sales', 'cash_entries', 'worker_payments'
+    'oil_sales', 'distilled_water_sales', 'cash_entries', 'worker_payments', 'shift_approvals'
   ]
+  if (worker && !worker.uid) throw new Error('The authenticated worker session is unavailable.')
   const snapshots = await Promise.all(shiftEntries.map((name) =>
-    getDocs(query(collection(firestore, name), where('shiftId', '==', shiftId)))
+    getDocs(query(
+      collection(firestore, name),
+      where('shiftId', '==', shiftId),
+      ...(worker ? [
+        where('workerId', '==', worker.workerId),
+        where('workerName', '==', worker.workerName),
+        where('uid', '==', worker.uid)
+      ] : [])
+    ))
   ))
   const entryRefs = snapshots.flatMap((snapshot) => snapshot.docs.map((entry) => entry.ref))
-  if (entryRefs.length + 2 > 500) {
-    throw new Error('This shift has too many linked records to delete in one safe operation.')
+  for (let offset = 0; offset < entryRefs.length; offset += 500) {
+    const batch = writeBatch(firestore)
+    entryRefs.slice(offset, offset + 500).forEach((entryRef) => batch.delete(entryRef))
+    await batch.commit()
   }
-  const batch = writeBatch(firestore)
-  entryRefs.forEach((entryRef) => batch.delete(entryRef))
-  batch.delete(doc(firestore, 'shifts', shiftId))
-  batch.delete(doc(firestore, 'shift_approvals', approval.id))
-  await batch.commit()
+  await deleteDoc(doc(firestore, 'shifts', shiftId))
 }
 
 function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: ActiveWorker | null }) {
@@ -1448,18 +1457,22 @@ function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: Active
 
   const confirmDelete = async () => {
     if (!deleteTarget) return
-    if (role === 'WORKER' && deleteTarget.status === 'Approved') {
-      setError('Approved shifts are locked and cannot be deleted by workers.')
-      setDeleteTarget(null)
-      return
-    }
     setDeletingId(deleteTarget.id)
     setError('')
     setSuccess('')
     try {
-      await deleteShiftHistoryRecord(deleteTarget)
-      setHistory((previous) => previous.filter((shift) => shift.id !== deleteTarget.id))
-      setSuccess(`Shift history for ${recordDateLabel(deleteTarget, 'shiftStartTime', 'submittedAt', 'createdAt')} was deleted.`)
+      const shiftId = typeof deleteTarget.shiftId === 'string'
+        ? deleteTarget.shiftId
+        : deleteTarget.status === 'In Progress' ? deleteTarget.id : ''
+      if (!shiftId) throw new Error('This history record has no linked shift ID and cannot be safely deleted.')
+      const workerFilter = role === 'WORKER' ? workerRecordFilter(activeWorker) : undefined
+      await deleteShiftHistoryRecord(shiftId, workerFilter)
+      setHistory((previous) => previous.filter((shift) => shift.id !== deleteTarget.id && shift.shiftId !== shiftId))
+      if (activeShift?.id === shiftId) {
+        setActiveShift(null)
+        setReport(null)
+      }
+      setSuccess('Shift record deleted successfully')
       setDeleteTarget(null)
     } catch (e: unknown) {
       setError(errorMessage(e))
@@ -1583,6 +1596,9 @@ function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: Active
           <button className="primary save-cash no-print" disabled={saving} onClick={() => { void submitForApproval() }}>
             {saving ? 'Submitting…' : 'Submit Shift for Owner Approval'}
           </button>
+          <button className="secondary compact danger-action no-print" onClick={() => { setError(''); setDeleteTarget(activeShift) }}>
+            <Trash2 size={16} /> Delete Shift
+          </button>
         </> : null}
       <section className="panel printable history-print-container">
         <h2>Completed Shift History</h2>
@@ -1609,25 +1625,6 @@ function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: Active
                   ? 'Balanced'
                   : `${report.totals.reconciliationDifference > 0 ? 'Excess' : 'Shortage'} ₹${Math.abs(report.totals.reconciliationDifference).toFixed(2)}`}</strong></div>
               </div>
-              <div className="history-actions no-print">
-                <button className="secondary compact" onClick={() => setExpandedHistoryId(opened ? '' : shift.id)}>{opened ? 'Hide Full Account' : 'View Full Account'}</button>
-                <button className="secondary compact" onClick={() => printShiftReport(reportId)}><Printer size={16} /> Print</button>
-                <button className="secondary compact" onClick={() => { void exportShiftPdf(report, {
-                  workerName: String(shift.workerName ?? activeWorker?.name ?? ''),
-                  workerId: String(shift.workerId ?? activeWorker?.workerId ?? ''),
-                  shiftId: String(shift.shiftId ?? shift.id),
-                  shiftDate,
-                  bunkName,
-                  status: shiftStatus
-                }).catch((e: unknown) => setError(errorMessage(e))) }}>Export PDF</button>
-                <button className="secondary compact danger-action" disabled={deletingId === shift.id || (role === 'WORKER' && shiftStatus === 'Approved')}
-                  title={role === 'WORKER' && shiftStatus === 'Approved' ? 'Approved shifts are locked for workers.' : 'Delete this shift history'}
-                  onClick={() => { setError(''); setDeleteTarget(shift) }}>
-                  <Trash2 size={16} />{deletingId === shift.id ? 'Deleting…' : 'Delete'}
-                </button>
-                <button className="secondary compact" disabled title="Submitted shift accounts are read-only under the current approval rules">Edit</button>
-                {role === 'WORKER' && <span className="muted">Approved shifts are locked for workers</span>}
-              </div>
               <div className={opened ? 'history-account' : 'history-account history-account-collapsed'}>
                 <ShiftReportReceipt
                   report={report}
@@ -1640,13 +1637,31 @@ function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: Active
                   status={shiftStatus}
                 />
               </div>
+              <div className="history-actions no-print">
+                <button className="secondary compact" onClick={() => setExpandedHistoryId(opened ? '' : shift.id)}>{opened ? 'Hide Full Account' : 'View Full Account'}</button>
+                <button className="secondary compact" onClick={() => printShiftReport(reportId)}><Printer size={16} /> Print</button>
+                <button className="secondary compact" onClick={() => { void exportShiftPdf(report, {
+                  workerName: String(shift.workerName ?? activeWorker?.name ?? ''),
+                  workerId: String(shift.workerId ?? activeWorker?.workerId ?? ''),
+                  shiftId: String(shift.shiftId ?? shift.id),
+                  shiftDate,
+                  bunkName,
+                  status: shiftStatus
+                }).catch((e: unknown) => setError(errorMessage(e))) }}>Export PDF</button>
+                <button className="secondary compact" disabled title="Submitted shift accounts are read-only under the current approval rules">Edit</button>
+                <button className="secondary compact danger-action" disabled={deletingId === shift.id}
+                  title="Delete this shift history"
+                  onClick={() => { setError(''); setDeleteTarget(shift) }}>
+                  <Trash2 size={16} />{deletingId === shift.id ? 'Deleting…' : 'Delete'}
+                </button>
+              </div>
             </article>
           })}</div>}
       </section>
       {deleteTarget && <div className="dialog-backdrop">
         <section className="confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="delete-shift-title">
-          <h2 id="delete-shift-title">Delete shift history?</h2>
-          <p>Are you sure you want to delete this shift history? This cannot be undone.</p>
+          <h2 id="delete-shift-title">Delete shift record?</h2>
+          <p>Are you sure you want to delete this shift record? This action cannot be undone.</p>
           {error && <div className="error">{error}</div>}
           <div className="confirm-actions">
             <button type="button" className="secondary" disabled={Boolean(deletingId)} onClick={() => setDeleteTarget(null)}>Cancel</button>
