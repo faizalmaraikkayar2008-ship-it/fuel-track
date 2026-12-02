@@ -82,6 +82,11 @@ input:focus,select:focus { border-color:#315d91; box-shadow:0 0 0 3px rgba(49,93
 .field-grid { display:grid;grid-template-columns:1fr 1fr;gap:12px; }.check { flex-direction:row;align-items:center; }.check input { width:18px;height:18px; }
 .calculation { display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:10px 0 16px; }.calculation div { background:#edf2f7;border-radius:14px;padding:16px;display:flex;flex-direction:column; }.calculation strong { color:#10233f;font-size:1.25rem;margin-top:6px; }
 .lorry-options { display:flex;flex-wrap:wrap;gap:8px;margin:12px 0; }.lorry-options .active { background:#10233f;color:#fff; }
+.duty-payment-name-section { display:grid;gap:8px;margin:6px 0 12px; }
+.duty-payment-name-label { color:#526176;font-weight:750; }
+.duty-payment-options { display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px; }
+.duty-payment-option { width:100%;min-height:52px;border:1px solid #dfe5ec;font-weight:800; }
+.duty-payment-option.active { background:#10233f;color:#fff; }
 .lorry-card-list { display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px;margin:12px 0; }
 .lorry-card { min-width:0;min-height:76px;display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:5px;padding:12px 14px;border:1px solid #dfe5ec;border-radius:14px;background:#fff;color:#10233f;text-align:left; }
 .lorry-card:hover { border-color:#315d91;box-shadow:0 6px 16px rgba(28,45,73,.08); }

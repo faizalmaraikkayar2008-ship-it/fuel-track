@@ -24,6 +24,7 @@ type FuelType = 'Petrol' | 'Diesel' | 'Power Petrol'
 
 const fuelTypes: FuelType[] = ['Petrol', 'Diesel', 'Power Petrol']
 const cashDenominations = [500, 200, 100, 50, 20, 10, 5, 2, 1]
+const defaultDutyPaymentNames = ['Owner GPay', 'MD Cash', 'Mattram GPay', 'CCMS'] as const
 const pumpNames = [
   'Petrol Pump 1', 'Petrol Pump 2', 'Petrol Pump 3', 'Petrol Pump 4',
   'Diesel Pump 1', 'Diesel Pump 2', 'Diesel Pump 3', 'Diesel Pump 4',
@@ -975,6 +976,7 @@ function GenericModule({ title, collectionName, fields, role, activeWorker }: {
   const [records, setRecords] = useState<FirestoreRecord[]>([])
   const [open, setOpen] = useState(false)
   const [values, setValues] = useState<Record<string, string>>({})
+  const [customDutyName, setCustomDutyName] = useState(false)
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
   const [loading, setLoading] = useState(true)
@@ -1043,6 +1045,7 @@ function GenericModule({ title, collectionName, fields, role, activeWorker }: {
         })
       }
       setValues({})
+      setCustomDutyName(false)
       setOpen(false)
       setRecords(await fetchRecords())
       setSuccess('Saved successfully!')
@@ -1057,13 +1060,40 @@ function GenericModule({ title, collectionName, fields, role, activeWorker }: {
         setValues(collectionName === 'fuel_prices'
           ? { 'Effective Date': localDateInputValue() }
           : collectionName === 'expenses' ? { Date: localDateInputValue() } : {})
+        setCustomDutyName(false)
         setError('')
         setSuccess('')
         setOpen(true)
       }} disabled={role === 'WORKER' && (!activeShift || shiftLoading)}>+ Add New</button></div>
       {shiftError && <div className="error">{shiftError}</div>}
       {open && <form className="form-card" onSubmit={save}>
-        {fields.map((field) => <label key={field}>{field}
+        {collectionName === 'duty_payments' && role === 'WORKER' && <>
+          <div className="duty-payment-name-section">
+            <span className="duty-payment-name-label">Person Name</span>
+            <div className="duty-payment-options" role="group" aria-label="Select person name">
+              {defaultDutyPaymentNames.map((name) => <button key={name} type="button"
+                className={`secondary duty-payment-option${!customDutyName && values['Person Name'] === name ? ' active' : ''}`}
+                aria-pressed={!customDutyName && values['Person Name'] === name}
+                onClick={() => {
+                  setCustomDutyName(false)
+                  setValues((current) => ({ ...current, 'Person Name': name }))
+                }}>{name}</button>)}
+              <button type="button"
+                className={`secondary duty-payment-option${customDutyName ? ' active' : ''}`}
+                aria-pressed={customDutyName}
+                onClick={() => {
+                  setCustomDutyName(true)
+                  setValues((current) => ({ ...current, 'Person Name': '' }))
+                }}>+ Add New</button>
+            </div>
+            {customDutyName && <label>Person Name
+              <input required type="text" placeholder="Enter custom name..." value={values['Person Name'] ?? ''}
+                onChange={(event) => setValues((current) => ({ ...current, 'Person Name': event.target.value }))} />
+            </label>}
+          </div>
+        </>}
+        {fields.filter((field) => !(collectionName === 'duty_payments' && role === 'WORKER' && field === 'Person Name'))
+          .map((field) => <label key={field}>{field}
           {collectionName === 'fuel_prices' && field === 'Fuel Type'
             ? <select required value={values[field] || ''} onChange={(e) => setValues({ ...values, [field]: e.target.value })}>
               <option value="">Select fuel type</option>
@@ -1090,7 +1120,9 @@ function GenericModule({ title, collectionName, fields, role, activeWorker }: {
         {collectionName === 'oil_sales' && <div className="calculation"><div><span>Total Amount</span><strong>₹{(Number(values['Number of Bottles Sold'] || 0) * Number(values['Price per Bottle'] || 0)).toFixed(2)}</strong></div></div>}
         {collectionName === 'distilled_water_sales' && <div className="calculation"><div><span>Total Amount</span><strong>₹{(Number(values['Number of Bottles Sold'] || 0) * Number(values['Bottle Price'] || 0)).toFixed(2)}</strong></div></div>}
         {error && <div className="error">{error}</div>}
-        <div className="form-actions"><button type="button" className="secondary" onClick={() => setOpen(false)}>Cancel</button><button className="primary">Save</button></div>
+        <div className="form-actions"><button type="button" className="secondary" onClick={() => setOpen(false)}>Cancel</button>
+          <button className="primary" disabled={collectionName === 'duty_payments' && role === 'WORKER' && !String(values['Person Name'] ?? '').trim()}>Save</button>
+        </div>
       </form>}
       {error && !open && <div className="error">{error}</div>}
       {success && <div className="success">{success}</div>}
