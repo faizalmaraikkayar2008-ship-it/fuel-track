@@ -465,11 +465,7 @@ function LorryManagement() {
 
 function workerRecordFilter(activeWorker: ActiveWorker | null) {
   if (!activeWorker) return undefined
-  return {
-    workerId: activeWorker.workerId,
-    workerName: activeWorker.name,
-    ...(auth?.currentUser ? { uid: auth.currentUser.uid } : {})
-  }
+  return { workerId: activeWorker.workerId }
 }
 
 function useCurrentWorkerShift(activeWorker: ActiveWorker | null) {
@@ -964,6 +960,11 @@ type ShiftReportSnapshot = {
   }
 }
 
+type ShiftEditDraft = Pick<ShiftReportSnapshot,
+  'pumpReadings' | 'oilSales' | 'waterSales' | 'tankerEntries' |
+  'expenses' | 'dutyPayments' | 'cashEntries' | 'paymentRecords'
+>
+
 function createShiftReport(records: {
   pumpReadings: FirestoreRecord[]
   oilSales: FirestoreRecord[]
@@ -1030,21 +1031,22 @@ function reportRows(value: unknown): FirestoreRecord[] {
   ) : []
 }
 
-function shiftReportFromApproval(approval: FirestoreRecord): ShiftReportSnapshot {
+function shiftReportFromApproval(approval: FirestoreRecord, workerId?: string): ShiftReportSnapshot {
   const storedTotals = typeof approval.totals === 'object' && approval.totals !== null
     ? approval.totals as Record<string, unknown>
     : approval
-  const pumpReadings = reportRows(approval.pumpReadings)
-  const oilSales = reportRows(approval.oilSales)
-  const waterSales = reportRows(approval.waterSales)
-  const tankerEntries = reportRows(approval.tankerEntries)
-  const expenses = reportRows(approval.expenses)
-  const dutyPayments = reportRows(approval.dutyPayments)
-  const cashEntries = reportRows(approval.cashEntries)
+  const workerRows = (value: unknown) => reportRows(value).filter((record) => !workerId || record.workerId === workerId)
+  const pumpReadings = workerRows(approval.pumpReadings)
+  const oilSales = workerRows(approval.oilSales)
+  const waterSales = workerRows(approval.waterSales)
+  const tankerEntries = workerRows(approval.tankerEntries)
+  const expenses = workerRows(approval.expenses)
+  const dutyPayments = workerRows(approval.dutyPayments)
+  const cashEntries = workerRows(approval.cashEntries)
   const approvalShiftId = String(approval.shiftId ?? '')
   const shiftStart = timestampValue(approval.shiftStartTime)
   const shiftEnd = timestampValue(approval.submittedAt)
-  const paymentRecords = reportRows(approval.paymentRecords).filter((record) => {
+  const paymentRecords = workerRows(approval.paymentRecords).filter((record) => {
     if (record.shiftId) return record.shiftId === approvalShiftId
     const recordedAt = timestampValue(record.createdAt ?? record.updatedAt)
     if (shiftStart && shiftEnd) return recordedAt >= shiftStart && recordedAt <= shiftEnd
@@ -1052,7 +1054,7 @@ function shiftReportFromApproval(approval: FirestoreRecord): ShiftReportSnapshot
   })
   const derived = createShiftReport({ pumpReadings, oilSales, waterSales, tankerEntries, expenses, dutyPayments, cashEntries, paymentRecords })
   const savedOrDerived = (key: string, fallback: number) =>
-    Object.prototype.hasOwnProperty.call(storedTotals, key) ? recordNumber(storedTotals, key) : fallback
+    !workerId && Object.prototype.hasOwnProperty.call(storedTotals, key) ? recordNumber(storedTotals, key) : fallback
   const pumpSales = pumpReadings.length
     ? derived.totals.pumpSales
     : savedOrDerived('pumpSales', savedOrDerived('pumpSalesTotal', derived.totals.pumpSales))
@@ -1107,6 +1109,233 @@ function shiftReportFromApproval(approval: FirestoreRecord): ShiftReportSnapshot
       finalShiftTotal: netCollectable
     }
   }
+}
+
+function createShiftEditDraft(report: ShiftReportSnapshot): ShiftEditDraft {
+  return {
+    pumpReadings: report.pumpReadings.map((record) => ({ ...record })),
+    oilSales: report.oilSales.map((record) => ({ ...record })),
+    waterSales: report.waterSales.map((record) => ({ ...record })),
+    tankerEntries: report.tankerEntries.map((record) => ({ ...record })),
+    expenses: report.expenses.map((record) => ({ ...record })),
+    dutyPayments: report.dutyPayments.map((record) => ({ ...record })),
+    cashEntries: report.cashEntries.map((record) => ({
+      ...record,
+      denominations: typeof record.denominations === 'object' && record.denominations !== null
+        ? { ...record.denominations as Record<string, unknown> }
+        : {}
+    })),
+    paymentRecords: report.paymentRecords.map((record) => ({ ...record }))
+  }
+}
+
+function updateShiftEditRecord(
+  draft: ShiftEditDraft,
+  collectionName: keyof ShiftEditDraft,
+  index: number,
+  changes: Record<string, unknown>
+): ShiftEditDraft {
+  return {
+    ...draft,
+    [collectionName]: draft[collectionName].map((record, recordIndex) =>
+      recordIndex === index ? { ...record, ...changes } : record
+    )
+  } as ShiftEditDraft
+}
+
+function prepareShiftEditDraft(draft: ShiftEditDraft): ShiftEditDraft {
+  const pumpReadings = draft.pumpReadings.map((record) => {
+    const openingReading = recordNumber(record, 'openingReading', 'opening')
+    const closingReading = recordNumber(record, 'closingReading', 'closing')
+    const deductionApplied = Boolean(record.deductionApplied ?? record.deductionLitres)
+    const deductionLitres = deductionApplied ? 5 : 0
+    const netLitres = litres(openingReading, closingReading, deductionLitres)
+    const totalAmount = rupees(netLitres * recordNumber(record, 'fuelPrice', 'ratePerLitre'))
+    return {
+      ...record,
+      openingReading,
+      closingReading,
+      totalLitres: rupees(Math.max(0, closingReading - openingReading)),
+      deductionApplied,
+      deductionLitres,
+      netLitres,
+      totalAmount,
+      'Total Amount': totalAmount
+    }
+  })
+  const expenses = draft.expenses.map((record) => {
+    const amount = recordNumber(record, 'Amount', 'amount', 'totalAmount', 'Total Amount')
+    return { ...record, Amount: amount, totalAmount: amount, 'Total Amount': amount }
+  })
+  const dutyPayments = draft.dutyPayments.map((record) => {
+    const amount = recordNumber(record, 'Amount', 'amount', 'totalAmount', 'Total Amount')
+    return { ...record, Amount: amount, totalAmount: amount, 'Total Amount': amount }
+  })
+  const oilSales = draft.oilSales.map((record) => {
+    const quantity = recordNumber(record, 'Number of Bottles Sold', 'Quantity Sold')
+    const price = recordNumber(record, 'Price per Bottle', 'Price Per Litre', 'price')
+    const totalAmount = rupees(quantity * price)
+    return {
+      ...record,
+      'Number of Bottles Sold': quantity,
+      'Quantity Sold': quantity,
+      'Price per Bottle': price,
+      'Price Per Litre': price,
+      'Total Amount': totalAmount,
+      totalAmount
+    }
+  })
+  const waterSales = draft.waterSales.map((record) => {
+    const quantity = recordNumber(record, 'Number of Bottles Sold', 'Number of Bottles')
+    const price = recordNumber(record, 'Bottle Price', 'price')
+    const totalAmount = rupees(quantity * price)
+    return {
+      ...record,
+      'Number of Bottles Sold': quantity,
+      'Number of Bottles': quantity,
+      'Bottle Price': price,
+      'Total Amount': totalAmount,
+      totalAmount
+    }
+  })
+  const cashEntries = draft.cashEntries.map((record) => {
+    const sourceDenominations = typeof record.denominations === 'object' && record.denominations !== null
+      ? record.denominations as Record<string, unknown>
+      : {}
+    const denominations = Object.fromEntries(cashDenominations.map((value) => [
+      String(value),
+      Math.max(0, Math.floor(Number(sourceDenominations[String(value)] ?? 0)))
+    ]))
+    const total = cashTotal(denominations)
+    return { ...record, denominations, total, totalAmount: total }
+  })
+  const paymentRecords = draft.paymentRecords.map((record) => {
+    const nightPaytm = recordNumber(record, 'nightPaytm')
+    const dutyPaytm = recordNumber(record, 'dutyPaytm')
+    const todayPaytm = recordNumber(record, 'todayPaytm')
+    const normalPaytm = rupees(nightPaytm - dutyPaytm)
+    const totalPaytm = rupees(normalPaytm + todayPaytm)
+    return { ...record, nightPaytm, dutyPaytm, normalPaytm, todayPaytm, totalPaytm }
+  })
+  return { ...draft, pumpReadings, expenses, dutyPayments, oilSales, waterSales, cashEntries, paymentRecords }
+}
+
+async function saveShiftHistoryEdit(
+  approval: FirestoreRecord,
+  draft: ShiftEditDraft,
+  worker: ActiveWorker
+) {
+  const firestore = db
+  if (!firestore) throw new Error('Firebase is not configured')
+  const shiftId = typeof approval.shiftId === 'string' ? approval.shiftId : ''
+  if (!shiftId) throw new Error('This history record has no linked shift ID and cannot be safely edited.')
+  const normalized = prepareShiftEditDraft(draft)
+  if (normalized.pumpReadings.some((record) =>
+    recordNumber(record, 'closingReading') < recordNumber(record, 'openingReading')
+  )) throw new Error('Closing reading cannot be less than opening reading.')
+  const withWorkerIdentity = (records: FirestoreRecord[]) => records.map((record) => ({
+    ...record,
+    shiftId,
+    workerId: worker.workerId,
+    workerName: worker.name
+  }))
+  const prepared: ShiftEditDraft = {
+    pumpReadings: withWorkerIdentity(normalized.pumpReadings),
+    oilSales: withWorkerIdentity(normalized.oilSales),
+    waterSales: withWorkerIdentity(normalized.waterSales),
+    tankerEntries: withWorkerIdentity(normalized.tankerEntries),
+    expenses: withWorkerIdentity(normalized.expenses),
+    dutyPayments: withWorkerIdentity(normalized.dutyPayments),
+    cashEntries: withWorkerIdentity(normalized.cashEntries),
+    paymentRecords: withWorkerIdentity(normalized.paymentRecords)
+  }
+  const collections = [
+    ['pump_readings', prepared.pumpReadings],
+    ['expenses', prepared.expenses],
+    ['duty_payments', prepared.dutyPayments],
+    ['oil_sales', prepared.oilSales],
+    ['distilled_water_sales', prepared.waterSales],
+    ['cash_entries', prepared.cashEntries],
+    ['worker_payments', prepared.paymentRecords]
+  ] as const
+  const snapshots = await Promise.all(collections.map(([name]) =>
+    getDocs(query(
+      collection(firestore, name),
+      where('shiftId', '==', shiftId),
+      where('workerId', '==', worker.workerId)
+    ))
+  ))
+
+  for (let collectionIndex = 0; collectionIndex < collections.length; collectionIndex += 1) {
+    const [, records] = collections[collectionIndex]
+    const snapshot = snapshots[collectionIndex]
+    const updates = snapshot.docs.flatMap((document) => {
+      const record = records.find((item) => item.id === document.id)
+      if (!record) return []
+      const data: Record<string, unknown> = { ...record }
+      delete data.id
+      return [{ ref: document.ref, data }]
+    })
+    for (let offset = 0; offset < updates.length; offset += 450) {
+      const batch = writeBatch(firestore)
+      updates.slice(offset, offset + 450).forEach(({ ref, data }) => batch.update(ref, {
+        ...data,
+        shiftId,
+        workerId: worker.workerId,
+        workerName: worker.name,
+        updatedAt: serverTimestamp()
+      }))
+      await batch.commit()
+    }
+  }
+
+  const approvalSnapshots = await getDocs(query(
+    collection(firestore, 'shift_approvals'),
+    where('shiftId', '==', shiftId),
+    where('workerId', '==', worker.workerId)
+  ))
+  if (approvalSnapshots.empty) throw new Error('The saved shift approval could not be found for this worker.')
+  const report = createShiftReport(prepared)
+  const approvalData = {
+    pumpReadings: prepared.pumpReadings,
+    oilSales: prepared.oilSales,
+    waterSales: prepared.waterSales,
+    tankerEntries: prepared.tankerEntries,
+    expenses: prepared.expenses,
+    dutyPayments: prepared.dutyPayments,
+    cashEntries: prepared.cashEntries,
+    paymentRecords: prepared.paymentRecords,
+    totals: report.totals,
+    pumpSalesTotal: report.totals.pumpSales,
+    oilSalesTotal: report.totals.oilSales,
+    waterSalesTotal: report.totals.waterSales,
+    tankerAmountTotal: report.totals.tankerAmount,
+    expensesTotal: report.totals.expenses,
+    dutyPaymentsTotal: report.totals.dutyPayments,
+    cashCounted: report.totals.cashCounted,
+    totalSales: report.totals.totalSales,
+    cashCollection: report.totals.cashCollection,
+    paytmCollection: report.totals.paytmCollection,
+    totalCollection: report.totals.totalCollection,
+    netCollectable: report.totals.netCollectable,
+    totalAccounted: report.totals.totalAccounted,
+    reconciliationDifference: report.totals.reconciliationDifference,
+    expectedCash: report.totals.expectedCash,
+    expectedPaytm: report.totals.expectedPaytm,
+    finalShiftTotal: report.totals.finalShiftTotal,
+    workerId: worker.workerId,
+    workerName: worker.name
+  }
+  for (let offset = 0; offset < approvalSnapshots.docs.length; offset += 450) {
+    const batch = writeBatch(firestore)
+    if (offset === 0) batch.update(doc(firestore, 'shifts', shiftId), { updatedAt: serverTimestamp() })
+    approvalSnapshots.docs.slice(offset, offset + 450).forEach((document) => batch.update(document.ref, {
+      ...approvalData,
+      updatedAt: serverTimestamp()
+    }))
+    await batch.commit()
+  }
+  return approvalData
 }
 
 function useBunkName() {
@@ -1326,7 +1555,7 @@ function ShiftReportReceipt({ report, workerName, workerId, shiftId, shiftDate, 
   )
 }
 
-async function deleteShiftHistoryRecord(shiftId: string) {
+async function deleteShiftHistoryRecord(shiftId: string, workerId?: string) {
   const firestore = db
   if (!firestore) throw new Error('Firebase is not configured')
   if (!shiftId) throw new Error('This history record has no linked shift ID and cannot be safely deleted.')
@@ -1337,7 +1566,8 @@ async function deleteShiftHistoryRecord(shiftId: string) {
   const snapshots = await Promise.all(shiftEntries.map((name) =>
     getDocs(query(
       collection(firestore, name),
-      where('shiftId', '==', shiftId)
+      where('shiftId', '==', shiftId),
+      ...(workerId ? [where('workerId', '==', workerId)] : [])
     ))
   ))
   const entryRefs = snapshots.flatMap((snapshot) => snapshot.docs.map((entry) => entry.ref))
@@ -1360,6 +1590,9 @@ function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: Active
   const [expandedHistoryId, setExpandedHistoryId] = useState('')
   const [deleteTarget, setDeleteTarget] = useState<FirestoreRecord | null>(null)
   const [deletingId, setDeletingId] = useState('')
+  const [editingHistoryId, setEditingHistoryId] = useState('')
+  const [editDraft, setEditDraft] = useState<ShiftEditDraft | null>(null)
+  const [savingEditId, setSavingEditId] = useState('')
   const { bunkName, bunkError } = useBunkName()
 
   const loadShiftData = useCallback(async () => {
@@ -1417,6 +1650,11 @@ function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: Active
   }, [loadShiftData])
 
   useEffect(() => {
+    setActiveShift(null)
+    setReport(null)
+    setHistory([])
+    setEditingHistoryId('')
+    setEditDraft(null)
     void refresh()
   }, [refresh])
 
@@ -1456,7 +1694,9 @@ function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: Active
         ? deleteTarget.shiftId
         : deleteTarget.status === 'In Progress' ? deleteTarget.id : ''
       if (!shiftId) throw new Error('This history record has no linked shift ID and cannot be safely deleted.')
-      await deleteShiftHistoryRecord(shiftId)
+      const workerId = role === 'WORKER' ? activeWorker?.workerId : undefined
+      if (role === 'WORKER' && !workerId) throw new Error('The selected worker profile is unavailable.')
+      await deleteShiftHistoryRecord(shiftId, workerId)
       setHistory((previous) => previous.filter((shift) => shift.id !== deleteTarget.id && shift.shiftId !== shiftId))
       if (activeShift?.id === shiftId) {
         setActiveShift(null)
@@ -1468,6 +1708,28 @@ function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: Active
       setError(errorMessage(e))
     } finally {
       setDeletingId('')
+    }
+  }
+
+  const saveHistoryChanges = async (approval: FirestoreRecord) => {
+    if (!activeWorker || !editDraft) return
+    const shiftId = typeof approval.shiftId === 'string' ? approval.shiftId : ''
+    setSavingEditId(approval.id)
+    setError('')
+    setSuccess('')
+    try {
+      if (!shiftId) throw new Error('This history record has no linked shift ID and cannot be safely edited.')
+      const updatedFields = await saveShiftHistoryEdit(approval, editDraft, activeWorker)
+      setHistory((previous) => previous.map((record) =>
+        record.shiftId === shiftId ? { ...record, ...updatedFields } : record
+      ))
+      setEditingHistoryId('')
+      setEditDraft(null)
+      setSuccess('Shift history updated successfully.')
+    } catch (e: unknown) {
+      setError(errorMessage(e))
+    } finally {
+      setSavingEditId('')
     }
   }
 
@@ -1595,7 +1857,17 @@ function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: Active
         {loading ? <div className="empty compact-empty"><div className="spinner" />Loading history…</div> :
           history.length === 0 ? <div className="empty compact-empty">No past shifts submitted.</div> :
           <div className="approval-list">{history.map((shift) => {
-            const report = shiftReportFromApproval(shift)
+            const isEditing = role === 'WORKER' && editingHistoryId === shift.id && editDraft !== null
+            const report = isEditing && editDraft
+              ? createShiftReport(prepareShiftEditDraft(editDraft))
+              : shiftReportFromApproval(shift, role === 'WORKER' ? activeWorker?.workerId : undefined)
+            const updateDraftRecord = (
+              collectionName: keyof ShiftEditDraft,
+              index: number,
+              changes: Record<string, unknown>
+            ) => setEditDraft((previous) => previous
+              ? updateShiftEditRecord(previous, collectionName, index, changes)
+              : previous)
             const reportId = `shift-history-${shift.id}`
             const shiftStatus = String(shift.status ?? 'Pending')
             const shiftDate = recordDateLabel(shift, 'shiftStartTime', 'submittedAt', 'createdAt')
@@ -1615,6 +1887,153 @@ function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: Active
                   ? 'Balanced'
                   : `${report.totals.reconciliationDifference > 0 ? 'Excess' : 'Shortage'} ₹${Math.abs(report.totals.reconciliationDifference).toFixed(2)}`}</strong></div>
               </div>
+              {isEditing && editDraft && <form className="form-card shift-edit-form no-print" onSubmit={(event) => {
+                event.preventDefault()
+                void saveHistoryChanges(shift)
+              }}>
+                <h3>Edit shift account · {shiftDate}</h3>
+                <section className="receipt-section">
+                  <h4>Pump Readings</h4>
+                  {editDraft.pumpReadings.length === 0 ? <p className="muted">No pump readings saved for this shift.</p> :
+                    editDraft.pumpReadings.map((record, index) => <fieldset className="shift-edit-row" key={record.id}>
+                      <legend>{String(record.pumpName ?? record.pump ?? 'Pump')}</legend>
+                      <div className="field-grid">
+                        <label>Opening Reading<input type="number" min="0" step="0.001" value={recordNumber(record, 'openingReading', 'opening')}
+                          onChange={(event) => updateDraftRecord('pumpReadings', index, { openingReading: Number(event.target.value) })} /></label>
+                        <label>Closing Reading<input type="number" min="0" step="0.001" value={recordNumber(record, 'closingReading', 'closing')}
+                          onChange={(event) => updateDraftRecord('pumpReadings', index, { closingReading: Number(event.target.value) })} /></label>
+                      </div>
+                      <label className="check"><input type="checkbox" checked={Boolean(record.deductionApplied ?? record.deductionLitres)}
+                        onChange={(event) => updateDraftRecord('pumpReadings', index, { deductionApplied: event.target.checked })} /> Apply 5 litre deduction</label>
+                    </fieldset>)}
+                </section>
+                <section className="receipt-section">
+                  <h4>Expenses</h4>
+                  {editDraft.expenses.length === 0 ? <p className="muted">No expenses saved for this shift.</p> :
+                    editDraft.expenses.map((record, index) => <fieldset className="shift-edit-row" key={record.id}>
+                      <legend>{String(record.Category ?? record.category ?? 'Expense')}</legend>
+                      <div className="field-grid">
+                        <label>Category<input value={String(record.Category ?? record.category ?? '')}
+                          onChange={(event) => updateDraftRecord('expenses', index, { Category: event.target.value })} /></label>
+                        <label>Amount<input type="number" min="0" step="0.01" value={recordNumber(record, 'Amount', 'amount', 'totalAmount', 'Total Amount')}
+                          onChange={(event) => updateDraftRecord('expenses', index, { Amount: Math.max(0, Number(event.target.value)) })} /></label>
+                        <label>Description<input value={String(record.Description ?? record.description ?? '')}
+                          onChange={(event) => updateDraftRecord('expenses', index, { Description: event.target.value })} /></label>
+                      </div>
+                    </fieldset>)}
+                </section>
+                <section className="receipt-section">
+                  <h4>Duty Payments</h4>
+                  {editDraft.dutyPayments.length === 0 ? <p className="muted">No duty payments saved for this shift.</p> :
+                    editDraft.dutyPayments.map((record, index) => <fieldset className="shift-edit-row" key={record.id}>
+                      <legend>{String(record['Person Name'] ?? record.personName ?? 'Duty')}</legend>
+                      <div className="field-grid">
+                        <label>Person Name<input value={String(record['Person Name'] ?? record.personName ?? '')}
+                          onChange={(event) => updateDraftRecord('dutyPayments', index, { 'Person Name': event.target.value })} /></label>
+                        <label>Amount<input type="number" min="0" step="0.01" value={recordNumber(record, 'Amount', 'amount', 'totalAmount', 'Total Amount')}
+                          onChange={(event) => updateDraftRecord('dutyPayments', index, { Amount: Math.max(0, Number(event.target.value)) })} /></label>
+                        <label>Payment Method<input value={String(record['Payment Method'] ?? record.paymentMethod ?? '')}
+                          onChange={(event) => updateDraftRecord('dutyPayments', index, { 'Payment Method': event.target.value })} /></label>
+                        <label>Work Description<input value={String(record['Work Description'] ?? record.description ?? '')}
+                          onChange={(event) => updateDraftRecord('dutyPayments', index, { 'Work Description': event.target.value })} /></label>
+                      </div>
+                    </fieldset>)}
+                </section>
+                <section className="receipt-section">
+                  <h4>Oil Sales</h4>
+                  {editDraft.oilSales.length === 0 ? <p className="muted">No oil sales saved for this shift.</p> :
+                    editDraft.oilSales.map((record, index) => <fieldset className="shift-edit-row" key={record.id}>
+                      <legend>{String(record['Oil Name'] ?? record.itemName ?? 'Oil item')}</legend>
+                      <div className="field-grid">
+                        <label>Oil Name<input value={String(record['Oil Name'] ?? record.itemName ?? '')}
+                          onChange={(event) => updateDraftRecord('oilSales', index, { 'Oil Name': event.target.value })} /></label>
+                        <label>Quantity<input type="number" min="0" step="1" value={recordNumber(record, 'Number of Bottles Sold', 'Quantity Sold')}
+                          onChange={(event) => updateDraftRecord('oilSales', index, { 'Number of Bottles Sold': Math.max(0, Number(event.target.value)) })} /></label>
+                        <label>Price per Bottle<input type="number" min="0" step="0.01" value={recordNumber(record, 'Price per Bottle', 'Price Per Litre', 'price')}
+                          onChange={(event) => updateDraftRecord('oilSales', index, { 'Price per Bottle': Math.max(0, Number(event.target.value)) })} /></label>
+                      </div>
+                    </fieldset>)}
+                </section>
+                <section className="receipt-section">
+                  <h4>Distilled Water Sales</h4>
+                  {editDraft.waterSales.length === 0 ? <p className="muted">No distilled water sales saved for this shift.</p> :
+                    editDraft.waterSales.map((record, index) => <fieldset className="shift-edit-row" key={record.id}>
+                      <legend>{String(record['Product Name'] ?? record.itemName ?? 'Water item')}</legend>
+                      <div className="field-grid">
+                        <label>Product Name<input value={String(record['Product Name'] ?? record.itemName ?? '')}
+                          onChange={(event) => updateDraftRecord('waterSales', index, { 'Product Name': event.target.value })} /></label>
+                        <label>Quantity<input type="number" min="0" step="1" value={recordNumber(record, 'Number of Bottles Sold', 'Number of Bottles')}
+                          onChange={(event) => updateDraftRecord('waterSales', index, { 'Number of Bottles Sold': Math.max(0, Number(event.target.value)) })} /></label>
+                        <label>Bottle Price<input type="number" min="0" step="0.01" value={recordNumber(record, 'Bottle Price', 'price')}
+                          onChange={(event) => updateDraftRecord('waterSales', index, { 'Bottle Price': Math.max(0, Number(event.target.value)) })} /></label>
+                      </div>
+                    </fieldset>)}
+                </section>
+                <section className="receipt-section">
+                  <h4>Cash Denomination</h4>
+                  {editDraft.cashEntries.length === 0 ? <p className="muted">No cash count saved for this shift.</p> :
+                    editDraft.cashEntries.map((record, index) => {
+                      const denominations = typeof record.denominations === 'object' && record.denominations !== null
+                        ? record.denominations as Record<string, unknown>
+                        : {}
+                      return <fieldset className="shift-edit-row" key={record.id}>
+                        <legend>Cash count · ₹{recordAmount(record).toFixed(2)}</legend>
+                        <div className="denomination-list">{cashDenominations.map((value) => <label key={value}>
+                          <span>₹{value}</span>
+                          <input type="number" min="0" step="1" value={Number(denominations[String(value)] ?? 0)}
+                            onChange={(event) => {
+                              const nextDenominations = {
+                                ...denominations,
+                                [String(value)]: Math.max(0, Math.floor(Number(event.target.value)))
+                              }
+                              const nextTotal = cashDenominations.reduce((sum, denomination) =>
+                                sum + denomination * Number(nextDenominations[String(denomination)] ?? 0), 0
+                              )
+                              updateDraftRecord('cashEntries', index, {
+                                denominations: nextDenominations,
+                                total: nextTotal,
+                                totalAmount: nextTotal
+                              })
+                            }} />
+                          <strong>₹{value * Number(denominations[String(value)] ?? 0)}</strong>
+                        </label>)}</div>
+                      </fieldset>
+                    })}
+                </section>
+                <section className="receipt-section">
+                  <h4>Paytm</h4>
+                  {editDraft.paymentRecords.length === 0 ? <p className="muted">No Paytm amounts saved for this shift.</p> :
+                    editDraft.paymentRecords.map((record, index) => <fieldset className="shift-edit-row" key={record.id}>
+                      <legend>Paytm amounts</legend>
+                      <div className="field-grid">
+                        <label>Night Paytm<input type="number" min="0" step="0.01" value={recordNumber(record, 'nightPaytm')}
+                          onChange={(event) => updateDraftRecord('paymentRecords', index, { nightPaytm: Math.max(0, Number(event.target.value)) })} /></label>
+                        <label>Duty Paytm<input type="number" min="0" step="0.01" value={recordNumber(record, 'dutyPaytm')}
+                          onChange={(event) => updateDraftRecord('paymentRecords', index, { dutyPaytm: Math.max(0, Number(event.target.value)) })} /></label>
+                        <label>Today Paytm<input type="number" min="0" step="0.01" value={recordNumber(record, 'todayPaytm')}
+                          onChange={(event) => updateDraftRecord('paymentRecords', index, { todayPaytm: Math.max(0, Number(event.target.value)) })} /></label>
+                        <div className="calculation"><span>Normal Paytm</span><strong>₹{rupees(recordNumber(record, 'nightPaytm') - recordNumber(record, 'dutyPaytm')).toFixed(2)}</strong></div>
+                        <div className="calculation"><span>Total Paytm</span><strong>₹{rupees(recordNumber(record, 'nightPaytm') - recordNumber(record, 'dutyPaytm') + recordNumber(record, 'todayPaytm')).toFixed(2)}</strong></div>
+                      </div>
+                    </fieldset>)}
+                </section>
+                <div className="history-summary-grid">
+                  <div><span>Cash Collection</span><strong>₹{report.totals.cashCollection.toFixed(2)}</strong></div>
+                  <div><span>Paytm Collection</span><strong>₹{report.totals.paytmCollection.toFixed(2)}</strong></div>
+                  <div><span>Final Shift Total</span><strong>₹{report.totals.finalShiftTotal.toFixed(2)}</strong></div>
+                </div>
+                {error && <div className="error">{error}</div>}
+                <div className="confirm-actions">
+                  <button type="button" className="secondary" disabled={savingEditId === shift.id} onClick={() => {
+                    setEditingHistoryId('')
+                    setEditDraft(null)
+                    setError('')
+                  }}>Cancel</button>
+                  <button type="submit" className="primary compact" disabled={savingEditId === shift.id}>
+                    {savingEditId === shift.id ? 'Saving…' : 'Save Changes'}
+                  </button>
+                </div>
+              </form>}
               <div className={opened ? 'history-account' : 'history-account history-account-collapsed'}>
                 <ShiftReportReceipt
                   report={report}
@@ -1638,7 +2057,12 @@ function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: Active
                   bunkName,
                   status: shiftStatus
                 }).catch((e: unknown) => setError(errorMessage(e))) }}>Export PDF</button>
-                <button className="secondary compact" disabled title="Submitted shift accounts are read-only under the current approval rules">Edit</button>
+                {role === 'WORKER' && !isEditing && <button className="secondary compact" onClick={() => {
+                  setError('')
+                  setSuccess('')
+                  setEditDraft(createShiftEditDraft(shiftReportFromApproval(shift, activeWorker?.workerId)))
+                  setEditingHistoryId(shift.id)
+                }}>Edit</button>}
                 <button className="secondary compact danger-action" disabled={deletingId === shift.id}
                   title="Delete this shift history"
                   onClick={() => { setError(''); setDeleteTarget(shift) }}>
@@ -1787,6 +2211,8 @@ function Dashboard({ role, activeWorker }: { role: Role; activeWorker: ActiveWor
   useEffect(() => {
     if (!isWorker || !activeWorker) return
     let active = true
+    setActiveShift(null)
+    setShiftLoading(true)
     void listRecords('shifts', workerRecordFilter(activeWorker))
       .then((shifts) => {
         if (active) {
@@ -1903,7 +2329,8 @@ function PumpReading({ role, activeWorker }: { role: Role; activeWorker: ActiveW
   useEffect(() => {
     if (role !== 'WORKER' || !activeWorker) return
     let active = true
-    void listRecords('worker_profiles').then((profiles) => {
+    setAssignedPumps([])
+    void listRecords('worker_profiles', workerRecordFilter(activeWorker)).then((profiles) => {
       if (!active) return
       const profile = profiles.find((item) =>
         String(item.workerId ?? item['Worker ID'] ?? item.id) === activeWorker.workerId

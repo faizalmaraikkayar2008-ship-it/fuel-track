@@ -13,15 +13,13 @@ export async function updateRecord(collectionName: string, recordId: string, dat
   return updateDoc(doc(db, collectionName, recordId), { ...data, updatedAt: serverTimestamp() })
 }
 
-export async function listRecords(collectionName: string, worker?: { workerId: string; workerName: string; uid?: string }) {
+export async function listRecords(collectionName: string, worker?: { workerId: string }) {
   if (!db) throw new Error('Firebase is not configured')
   const ref = collection(db, collectionName)
   const snapshot = worker
     ? await getDocs(query(
       ref,
-      where('workerId', '==', worker.workerId),
-      where('workerName', '==', worker.workerName),
-      ...(worker.uid ? [where('uid', '==', worker.uid)] : [])
+      where('workerId', '==', worker.workerId)
     ))
     : await getDocs(ref)
   return snapshot.docs.map((item) => ({ id: item.id, ...item.data() })) as FirestoreRecord[]
@@ -31,16 +29,14 @@ export function subscribeRecords(
   collectionName: string,
   onRecords: (records: FirestoreRecord[]) => void,
   onError: (error: Error) => void,
-  worker?: { workerId: string; workerName: string; uid?: string }
+  worker?: { workerId: string }
 ) {
   if (!db) throw new Error('Firebase is not configured')
   const ref = collection(db, collectionName)
   const recordsQuery = worker
     ? query(
       ref,
-      where('workerId', '==', worker.workerId),
-      where('workerName', '==', worker.workerName),
-      ...(worker.uid ? [where('uid', '==', worker.uid)] : [])
+      where('workerId', '==', worker.workerId)
     )
     : ref
   return onSnapshot(recordsQuery, (snapshot) => {
