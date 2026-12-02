@@ -1337,7 +1337,6 @@ async function deleteShiftHistoryRecord(
     'pump_readings', 'tanker_entries', 'expenses', 'duty_payments',
     'oil_sales', 'distilled_water_sales', 'cash_entries', 'worker_payments', 'shift_approvals'
   ]
-  if (worker && !worker.uid) throw new Error('The authenticated worker session is unavailable.')
   const snapshots = await Promise.all(shiftEntries.map((name) =>
     getDocs(query(
       collection(firestore, name),
@@ -1345,7 +1344,7 @@ async function deleteShiftHistoryRecord(
       ...(worker ? [
         where('workerId', '==', worker.workerId),
         where('workerName', '==', worker.workerName),
-        where('uid', '==', worker.uid)
+        ...(worker.uid ? [where('uid', '==', worker.uid)] : [])
       ] : [])
     ))
   ))
@@ -1466,6 +1465,9 @@ function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: Active
         : deleteTarget.status === 'In Progress' ? deleteTarget.id : ''
       if (!shiftId) throw new Error('This history record has no linked shift ID and cannot be safely deleted.')
       const workerFilter = role === 'WORKER' ? workerRecordFilter(activeWorker) : undefined
+      if (workerFilter && typeof deleteTarget.workerId === 'string' && deleteTarget.workerId !== workerFilter.workerId) {
+        throw new Error('This shift does not belong to the selected worker profile.')
+      }
       await deleteShiftHistoryRecord(shiftId, workerFilter)
       setHistory((previous) => previous.filter((shift) => shift.id !== deleteTarget.id && shift.shiftId !== shiftId))
       if (activeShift?.id === shiftId) {
