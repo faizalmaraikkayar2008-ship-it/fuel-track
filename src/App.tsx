@@ -421,6 +421,7 @@ function WorkersManagement() {
   const [open, setOpen] = useState(false)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
+  const [deletingWorkerId, setDeletingWorkerId] = useState('')
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
 
@@ -641,6 +642,67 @@ function WorkersManagement() {
     }
   }
 
+  const removeWorker = async (worker: FirestoreRecord) => {
+    const workerId = workerProfileId(worker)
+    const name = workerProfileName(worker) || 'This worker'
+    if (!window.confirm('Are you sure you want to permanently delete this worker? They will be removed from the worker list.')) return
+    setError('')
+    setSuccess('')
+    setDeletingWorkerId(workerId)
+    try {
+      const firestore = db
+      if (!firestore) throw new Error('Firebase is not configured')
+      if (!workerId) throw new Error('The worker ID is unavailable.')
+
+      const [profileSnapshot, directorySnapshot] = await Promise.all([
+        getDocs(query(collection(firestore, 'worker_profiles'), where('workerId', '==', workerId))),
+        getDocs(query(collection(firestore, 'worker_directory'), where('workerId', '==', workerId)))
+      ])
+      const profileIds = new Set([worker.id, ...profileSnapshot.docs.map((profile) => profile.id)])
+      const directoryIds = new Set([workerId, ...directorySnapshot.docs.map((profile) => profile.id)])
+      const authUids = new Set<string>()
+      if (worker.authUid) authUids.add(String(worker.authUid))
+      profileSnapshot.docs.forEach((profile) => {
+        const authUid = profile.data().authUid
+        if (typeof authUid === 'string' && authUid) authUids.add(authUid)
+      })
+
+      for (const authUid of authUids) {
+        const accessBatch = writeBatch(firestore)
+        accessBatch.set(doc(firestore, 'users', authUid), { active: false, updatedAt: serverTimestamp() }, { merge: true })
+        accessBatch.set(doc(firestore, 'device_sessions', authUid), {
+          status: 'REJECTED',
+          updatedAt: serverTimestamp()
+        }, { merge: true })
+        await accessBatch.commit()
+      }
+
+      const recordsToDelete = [
+        ...Array.from(profileIds, (id) => doc(firestore, 'worker_profiles', id)),
+        ...Array.from(directoryIds, (id) => doc(firestore, 'worker_directory', id))
+      ]
+      for (let index = 0; index < recordsToDelete.length; index += 450) {
+        const deletionBatch = writeBatch(firestore)
+        recordsToDelete.slice(index, index + 450).forEach((reference) => deletionBatch.delete(reference))
+        await deletionBatch.commit()
+      }
+
+      setWorkers((current) => current.filter((profile) =>
+        workerProfileId(profile) !== workerId && !profileIds.has(profile.id)
+      ))
+      setSuccess(`${name} permanently deleted.`)
+      try {
+        await refresh()
+      } catch (refreshError: unknown) {
+        setError(`Worker was deleted, but the worker list could not be refreshed: ${errorMessage(refreshError)}`)
+      }
+    } catch (e: unknown) {
+      setError(errorMessage(e))
+    } finally {
+      setDeletingWorkerId('')
+    }
+  }
+
   return (
     <section className="page">
       <div className="page-head"><div><p className="eyebrow">OWNER DASHBOARD</p><h1>Workers</h1></div>
@@ -683,6 +745,10 @@ function WorkersManagement() {
           <div className="record-actions"><button type="button" className="secondary compact" onClick={() => beginEdit(worker)}><Pencil size={16} /> Edit / View</button>
             <button type="button" className="secondary compact" onClick={() => { void toggleStatus(worker) }}>
               {workerProfileStatus(worker) === 'Active' ? 'Deactivate' : 'Activate'}
+            </button>
+            <button type="button" className="secondary compact danger-action"
+            disabled={Boolean(deletingWorkerId)} onClick={() => { void removeWorker(worker) }}>
+            <Trash2 size={16} />{deletingWorkerId === workerProfileId(worker) ? 'Deleting…' : 'Delete'}
             </button></div>
         </article>)}</div>}
     </section>
@@ -1930,7 +1996,7 @@ async function exportShiftPdf(report: ShiftReportSnapshot, details: {
   denominations.forEach(([value, quantity]) => write(`INR ${value} x ${String(quantity)} = INR ${(Number(value) * Number(quantity)).toFixed(2)}`))
   report.paymentRecords.forEach((record) => {
     write('Paytm Details', true)
-    write(`Night INR ${recordNumber(record, 'nightPaytm').toFixed(2)} | Duty INR ${recordNumber(record, 'dutyPaytm').toFixed(2)} | Normal INR ${recordNumber(record, 'normalPaytm').toFixed(2)} | Today's INR ${recordNumber(record, 'todayPaytm').toFixed(2)} | Total INR ${recordNumber(record, 'totalPaytm').toFixed(2)}`)
+    write(`Night INR ${recordNumber(record, 'nightPaytm').toFixed(2)} | Yesterday Paytm INR ${recordNumber(record, 'dutyPaytm').toFixed(2)} | Normal INR ${recordNumber(record, 'normalPaytm').toFixed(2)} | Today's INR ${recordNumber(record, 'todayPaytm').toFixed(2)} | Total INR ${recordNumber(record, 'totalPaytm').toFixed(2)}`)
   })
   write('Final Reconciliation', true)
   write(`Gross Sales: INR ${report.totals.totalSales.toFixed(2)} | Less Expenses and Duty Payments: INR ${(report.totals.expenses + report.totals.dutyPayments).toFixed(2)}`)
@@ -2029,7 +2095,7 @@ function ShiftReportReceipt({ report, workerName, workerId, shiftId, shiftDate, 
         {report.paymentRecords.length === 0 ? <p className="receipt-empty">No Paytm payment record</p> :
           report.paymentRecords.map((record) => <ul key={record.id}>
             <li>Night Paytm: ₹{recordNumber(record, 'nightPaytm').toFixed(2)}</li>
-            <li>Duty Paytm: ₹{recordNumber(record, 'dutyPaytm').toFixed(2)}</li>
+            <li>Yesterday Paytm: ₹{recordNumber(record, 'dutyPaytm').toFixed(2)}</li>
             <li>Normal Paytm: ₹{recordNumber(record, 'normalPaytm').toFixed(2)}</li>
             <li>Today's Paytm: ₹{recordNumber(record, 'todayPaytm').toFixed(2)}</li>
             <li>Total Paytm: ₹{recordNumber(record, 'totalPaytm').toFixed(2)}</li>
@@ -2520,7 +2586,7 @@ function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: Active
                       <div className="field-grid">
                         <label>Night Paytm<input type="number" min="0" step="0.01" value={recordNumber(record, 'nightPaytm')}
                           onChange={(event) => updateDraftRecord('paymentRecords', index, { nightPaytm: Math.max(0, Number(event.target.value)) })} /></label>
-                        <label>Duty Paytm<input type="number" min="0" step="0.01" value={recordNumber(record, 'dutyPaytm')}
+                        <label>Yesterday Paytm<input type="number" min="0" step="0.01" value={recordNumber(record, 'dutyPaytm')}
                           onChange={(event) => updateDraftRecord('paymentRecords', index, { dutyPaytm: Math.max(0, Number(event.target.value)) })} /></label>
                         <label>Today Paytm<input type="number" min="0" step="0.01" value={recordNumber(record, 'todayPaytm')}
                           onChange={(event) => updateDraftRecord('paymentRecords', index, { todayPaytm: Math.max(0, Number(event.target.value)) })} /></label>
@@ -3478,10 +3544,10 @@ function WorkerPayment({ activeWorker }: { activeWorker: ActiveWorker | null }) 
       {success && <div className="success">{success}</div>}
       <div className="payment-grid">
         <article className="fuel-price-card"><h2>Night Paytm</h2><label>Night Paytm Amount<input type="number" min="0" step="0.01" value={nightPaytm} onChange={(e) => setNightPaytm(Math.max(0, Number(e.target.value)))} /></label></article>
-        <article className="fuel-price-card"><h2>Duty Paytm</h2><label>Duty Paytm Amount<input type="number" min="0" step="0.01" value={dutyPaytm} onChange={(e) => setDutyPaytm(Math.max(0, Number(e.target.value)))} /></label></article>
-        <article className="fuel-price-card"><h2>Normal Paytm</h2><div className="grand-total compact-total"><span>Night - Duty</span><strong>₹{normalPaytm.toFixed(2)}</strong></div></article>
+        <article className="fuel-price-card"><h2>Yesterday Paytm</h2><label>Yesterday Paytm Amount<input type="number" min="0" step="0.01" value={dutyPaytm} onChange={(e) => setDutyPaytm(Math.max(0, Number(e.target.value)))} /></label></article>
+        <article className="fuel-price-card"><h2>Normal Paytm</h2><div className="grand-total compact-total"><span>Night Paytm - Yesterday Paytm</span><strong>₹{normalPaytm.toFixed(2)}</strong></div></article>
         <article className="fuel-price-card"><h2>Today's Paytm</h2><label>Today's Paytm Amount<input type="number" min="0" step="0.01" value={todayPaytm} onChange={(e) => setTodayPaytm(Math.max(0, Number(e.target.value)))} /></label></article>
-        <article className="fuel-price-card"><h2>Total Paytm</h2><div className="grand-total compact-total"><span>Normal + Today's</span><strong>₹{totalPaytm.toFixed(2)}</strong></div></article>
+        <article className="fuel-price-card"><h2>Total Paytm</h2><div className="grand-total compact-total"><span>Normal Paytm + Today's Paytm</span><strong>₹{totalPaytm.toFixed(2)}</strong></div></article>
       </div>
       {!activeShift && !shiftLoading && <div className="empty compact-empty">Start a new shift to enter Paytm details.</div>}
       <button className="primary save-cash" disabled={saving || paymentLoading || !activeWorker || !activeShift || shiftLoading} onClick={() => { void save() }}>{saving ? 'Saving…' : paymentLoading ? 'Loading…' : 'Save Paytm Details'}</button>
@@ -3618,14 +3684,26 @@ function WorkerPicker({ onLogin, onBack }: {
 
   useEffect(() => {
     let active = true
-    void listRecords('worker_directory').then((workerRecords) => {
-      if (active) setWorkers(workerRecords.filter((worker) => String(worker.status ?? '').toLowerCase() === 'active'))
-    }).catch((e: unknown) => {
-      if (active) setError(errorMessage(e))
-    }).finally(() => {
-      if (active) setLoading(false)
-    })
-    return () => { active = false }
+    try {
+      const unsubscribe = subscribeRecords('worker_directory', (workerRecords) => {
+        if (!active) return
+        setWorkers(workerRecords.filter((worker) => String(worker.status ?? '').toLowerCase() === 'active'))
+        setError('')
+        setLoading(false)
+      }, (e) => {
+        if (!active) return
+        setError(errorMessage(e))
+        setLoading(false)
+      })
+      return () => {
+        active = false
+        unsubscribe()
+      }
+    } catch (e: unknown) {
+      setError(errorMessage(e))
+      setLoading(false)
+      return () => { active = false }
+    }
   }, [])
 
   const login = async (event: FormEvent) => {
