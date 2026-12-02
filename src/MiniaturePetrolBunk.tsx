@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 
 const VIEW_WIDTH = 680
 const VIEW_HEIGHT = 500
-const HOSE_OUTLET = { x: 493, y: 180 }
-const DOCK_POINT = { x: 438, y: 423 }
+const HOSE_OUTLET = { x: 448, y: 180 }
+const DOCK_POINT = { x: 411, y: 423 }
 const DOCK_ANGLE = -90
 const NOZZLE_SCALE = 0.42
 const NOZZLE_AIM_ANGLE = -30
@@ -114,7 +114,7 @@ export default function MiniaturePetrolBunk() {
       }))
       const hosePath = active
         ? `M ${HOSE_OUTLET.x} ${HOSE_OUTLET.y} C ${HOSE_OUTLET.x + 62} ${HOSE_OUTLET.y + 24} ${current.x - 42} ${current.y - 38} ${current.x.toFixed(1)} ${current.y.toFixed(1)}`
-        : `M ${HOSE_OUTLET.x} ${HOSE_OUTLET.y} C 557 204 552 392 ${DOCK_POINT.x} ${DOCK_POINT.y}`
+        : `M ${HOSE_OUTLET.x} ${HOSE_OUTLET.y} C 493 204 490 392 ${DOCK_POINT.x} ${DOCK_POINT.y}`
       activeHoseRef.current?.setAttribute('d', hosePath)
       animationFrame = window.requestAnimationFrame(draw)
     }
@@ -177,68 +177,68 @@ export default function MiniaturePetrolBunk() {
         </filter>
       </defs>
 
-      <ellipse cx="340" cy="477" rx="190" ry="15" fill="#1e293b" opacity=".12" />
+      <ellipse cx="340" cy="477" rx="145" ry="15" fill="#1e293b" opacity=".12" />
       <g filter="url(#dispenser-shadow)">
-        <rect x="170" y="43" width="340" height="423" rx="19" fill="url(#dispenser-shell)" stroke="#748292" strokeWidth="3" />
-        <path d="M182 66h11v379h-11zM487 66h11v379h-11z" fill="#778594" opacity=".58" />
+        <rect x="225" y="43" width="230" height="423" rx="19" fill="url(#dispenser-shell)" stroke="#748292" strokeWidth="3" />
+        <path d="M234 66h9v379h-9zM437 66h9v379h-9z" fill="#778594" opacity=".58" />
 
-        <rect x="188" y="54" width="304" height="62" rx="8" fill="url(#header-panel)" stroke="#697888" strokeWidth="2" />
-        <path d="M198 62h284v5H198z" fill="#fff" opacity=".65" />
+        <rect x="232" y="54" width="216" height="62" rx="8" fill="url(#header-panel)" stroke="#697888" strokeWidth="2" />
+        <path d="M241 62h198v5H241z" fill="#fff" opacity=".65" />
         <text x="340" y="98" textAnchor="middle" fill="#1e3a8a" fontSize="27" fontWeight="900" letterSpacing="3">SGLT</text>
 
-        <rect x="188" y="123" width="304" height="124" rx="8" fill="#abb5c0" stroke="#687686" strokeWidth="2" />
-        <rect x="197" y="132" width="121" height="78" rx="6" fill="#566575" stroke="#293847" strokeWidth="2" />
-        <rect x="204" y="139" width="107" height="64" rx="4" fill="url(#meter-glass)" />
-        <rect className="meter-backlight" x="206" y="141" width="103" height="60" rx="3" fill="#e0f2fe" />
-        <text x="210" y="154" fill="#78909b" fontSize="7" fontWeight="700" letterSpacing="1">VOLUME / AMOUNT</text>
-        <text className="meter-digit" x="257" y="176" textAnchor="middle" fill="#5a7983" fontSize="17" fontWeight="900" letterSpacing="1">1126.90</text>
-        <text className="meter-digit" x="257" y="195" textAnchor="middle" fill="#5a7983" fontSize="13" fontWeight="800" letterSpacing="1">10.00</text>
+        <rect x="232" y="123" width="216" height="124" rx="8" fill="#abb5c0" stroke="#687686" strokeWidth="2" />
+        <rect x="238" y="132" width="82" height="78" rx="6" fill="#566575" stroke="#293847" strokeWidth="2" />
+        <rect x="243" y="139" width="72" height="64" rx="4" fill="url(#meter-glass)" />
+        <rect className="meter-backlight" x="245" y="141" width="68" height="60" rx="3" fill="#e0f2fe" />
+        <text x="249" y="154" fill="#78909b" fontSize="6" fontWeight="700" letterSpacing=".6">VOLUME / AMOUNT</text>
+        <text className="meter-digit" x="279" y="176" textAnchor="middle" fill="#5a7983" fontSize="13" fontWeight="900" letterSpacing=".4">1126.90</text>
+        <text className="meter-digit" x="279" y="195" textAnchor="middle" fill="#5a7983" fontSize="11" fontWeight="800" letterSpacing=".4">10.00</text>
 
-        <rect x="362" y="132" width="121" height="78" rx="6" fill="#566575" stroke="#293847" strokeWidth="2" />
-        <rect x="369" y="139" width="107" height="64" rx="4" fill="url(#meter-glass)" />
-        <rect className="meter-backlight" x="371" y="141" width="103" height="60" rx="3" fill="#e0f2fe" />
-        <text x="375" y="154" fill="#78909b" fontSize="7" fontWeight="700" letterSpacing="1">VOLUME / AMOUNT</text>
-        <text className="meter-digit" x="422" y="176" textAnchor="middle" fill="#5a7983" fontSize="17" fontWeight="900" letterSpacing="1">100.00</text>
-        <text className="meter-digit" x="422" y="195" textAnchor="middle" fill="#5a7983" fontSize="13" fontWeight="800" letterSpacing="1">0.95</text>
+        <rect x="360" y="132" width="82" height="78" rx="6" fill="#566575" stroke="#293847" strokeWidth="2" />
+        <rect x="365" y="139" width="72" height="64" rx="4" fill="url(#meter-glass)" />
+        <rect className="meter-backlight" x="367" y="141" width="68" height="60" rx="3" fill="#e0f2fe" />
+        <text x="371" y="154" fill="#78909b" fontSize="6" fontWeight="700" letterSpacing=".6">VOLUME / AMOUNT</text>
+        <text className="meter-digit" x="401" y="176" textAnchor="middle" fill="#5a7983" fontSize="13" fontWeight="900" letterSpacing=".4">100.00</text>
+        <text className="meter-digit" x="401" y="195" textAnchor="middle" fill="#5a7983" fontSize="11" fontWeight="800" letterSpacing=".4">0.95</text>
 
         <rect x="326" y="137" width="28" height="66" rx="4" fill="#808d9a" stroke="#536170" strokeWidth="1.5" />
         <rect x="331" y="143" width="18" height="15" rx="2" fill="#1f2c39" />
         <circle cx="336" cy="166" r="2.5" fill="#263544" /><circle cx="344" cy="166" r="2.5" fill="#263544" />
         <circle cx="336" cy="175" r="2.5" fill="#263544" /><circle cx="344" cy="175" r="2.5" fill="#263544" />
         <circle cx="336" cy="184" r="2.5" fill="#263544" /><circle cx="344" cy="184" r="2.5" fill="#263544" />
-        <path d="M198 218h284v5H198z" fill="#7e8a97" />
-        <path d="M205 229h268m-268 5h268m-268 5h268" stroke="#697887" strokeWidth="2" strokeLinecap="round" />
-        <path d="M206 228h268" stroke="#e7ebef" strokeWidth="1" />
+        <path d="M238 218h204v5H238z" fill="#7e8a97" />
+        <path d="M242 229h196m-196 5h196m-196 5h196" stroke="#697887" strokeWidth="2" strokeLinecap="round" />
+        <path d="M242 228h196" stroke="#e7ebef" strokeWidth="1" />
 
-        <path d="M178 256h324v198H178Z" fill="#aeb8c3" stroke="#657384" strokeWidth="2" />
-        <path d="m178 256 49 0-12 198h-48Z" fill="#db2777" />
-        <path d="m227 256 14 0-7 198h-19Z" fill="#17212c" />
-        <path d="m502 256-49 0 12 198h48Z" fill="#db2777" />
-        <path d="m453 256-14 0 7 198h19Z" fill="#17212c" />
-        <path d="M241 256h198v198H241Z" fill="url(#dispenser-shell)" stroke="#788593" strokeWidth="2" />
-        <path d="M247 263h186v9H247Z" fill="#eef2f5" opacity=".8" />
+        <path d="M232 256h216v198H232Z" fill="#aeb8c3" stroke="#657384" strokeWidth="2" />
+        <path d="m232 256 34 0-8 198h-34Z" fill="#db2777" />
+        <path d="m266 256 12 0-5 198h-15Z" fill="#17212c" />
+        <path d="m448 256-34 0 8 198h34Z" fill="#db2777" />
+        <path d="m414 256-12 0 5 198h15Z" fill="#17212c" />
+        <path d="M278 256h124v198H278Z" fill="url(#dispenser-shell)" stroke="#788593" strokeWidth="2" />
+        <path d="M283 263h114v9H283Z" fill="#eef2f5" opacity=".8" />
 
-        <circle cx="340" cy="302" r="31" fill="#f97316" stroke="#ffbf76" strokeWidth="2" />
-        <circle cx="340" cy="302" r="25" fill="none" stroke="#ffd19e" strokeWidth="1.5" />
-        <path d="M311 296h58v13h-58Z" fill="#1e3a8a" />
+        <circle cx="340" cy="302" r="27" fill="#f97316" stroke="#ffbf76" strokeWidth="2" />
+        <circle cx="340" cy="302" r="22" fill="none" stroke="#ffd19e" strokeWidth="1.5" />
+        <path d="M314 296h52v13h-52Z" fill="#1e3a8a" />
         <text x="340" y="305.5" textAnchor="middle" fill="#fff" fontSize="9" fontWeight="900">IndianOil</text>
-        <text x="340" y="348" textAnchor="middle" fill="#26384d" fontSize="17" fontWeight="900" letterSpacing=".4">IndianOil</text>
+        <text x="340" y="348" textAnchor="middle" fill="#26384d" fontSize="15" fontWeight="900" letterSpacing=".2">IndianOil</text>
 
-        <path d="M204 363h72v19h-72Z" fill="#25364a" stroke="#677688" strokeWidth="2" />
-        <path d="M404 363h72v19h-72Z" fill="#25364a" stroke="#677688" strokeWidth="2" />
-        <text x="240" y="377" textAnchor="middle" fill="#fff" fontSize="11" fontWeight="900" letterSpacing="1">XP95</text>
-        <text x="440" y="377" textAnchor="middle" fill="#fff" fontSize="11" fontWeight="900" letterSpacing="1">PETROL</text>
-        <path d="M205 386h70v56h-70Zm199 0h70v56h-70Z" fill="#8d99a6" stroke="#5d6b7b" strokeWidth="2" />
-        <path d="M212 391h56v45h-56Zm199 0h56v45h-56Z" fill="#687888" />
-        <path d="M217 396h46v4h-46Zm199 0h46v4h-46Z" fill="#c6ced7" />
-        <path d="M215 443h60m129 0h72" stroke="#566575" strokeWidth="5" />
-        <path d="M188 453h304" stroke="#6b7988" strokeWidth="5" />
+        <path d="M239 363h60v19h-60Z" fill="#25364a" stroke="#677688" strokeWidth="2" />
+        <path d="M381 363h60v19h-60Z" fill="#25364a" stroke="#677688" strokeWidth="2" />
+        <text x="269" y="377" textAnchor="middle" fill="#fff" fontSize="11" fontWeight="900" letterSpacing="1">XP95</text>
+        <text x="411" y="377" textAnchor="middle" fill="#fff" fontSize="10" fontWeight="900" letterSpacing=".5">PETROL</text>
+        <path d="M239 386h60v56h-60Zm142 0h60v56h-60Z" fill="#8d99a6" stroke="#5d6b7b" strokeWidth="2" />
+        <path d="M245 391h48v45h-48Zm142 0h48v45h-48Z" fill="#687888" />
+        <path d="M249 396h40v4h-40Zm142 0h40v4h-40Z" fill="#c6ced7" />
+        <path d="M244 443h54m142 0h54" stroke="#566575" strokeWidth="5" />
+        <path d="M239 453h202" stroke="#6b7988" strokeWidth="5" />
       </g>
 
-      <path d="M190 377c-34 7-42 33-32 58 8 19 25 24 48 4"
+      <path d="M239 377c-27 7-33 33-24 58 8 19 24 24 41 4"
         fill="none" stroke="#1e293b" strokeWidth="5" strokeLinecap="round" />
-      <path d="M190 377c-34 7-42 33-32 58" fill="none" stroke="#334155" strokeWidth="1.5" strokeLinecap="round" />
-      <g transform={nozzleTransform({ x: 238, y: 427, angle: DOCK_ANGLE })}>
+      <path d="M239 377c-27 7-33 33-24 58" fill="none" stroke="#334155" strokeWidth="1.5" strokeLinecap="round" />
+      <g transform={nozzleTransform({ x: 269, y: 427, angle: DOCK_ANGLE })}>
         {nozzlePaths()}
       </g>
 
@@ -249,7 +249,7 @@ export default function MiniaturePetrolBunk() {
       <g ref={activeNozzleRef} transform={nozzleTransform({ ...DOCK_POINT, angle: DOCK_ANGLE })}>
         {nozzlePaths()}
       </g>
-      <path d="M189 447h305" stroke="#e5e9ef" strokeOpacity=".7" strokeWidth="2" />
+      <path d="M239 447h202" stroke="#e5e9ef" strokeOpacity=".7" strokeWidth="2" />
     </svg>
   )
 }
