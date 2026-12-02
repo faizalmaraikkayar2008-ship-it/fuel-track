@@ -1,14 +1,19 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { BrowserRouter, NavLink, Route, Routes, useLocation } from 'react-router-dom'
+import { initializeApp, getApps } from 'firebase/app'
 import {
   Activity, Bell, Calculator, ChevronRight, Droplets, Eye, EyeOff, Fuel, Gauge, LayoutDashboard,
   Menu as MenuIcon, Pencil, Printer, ShieldCheck, Trash2, Truck, UserRound, Users, WalletCards, Wrench, X
 } from 'lucide-react'
-import { signInWithEmailAndPassword } from 'firebase/auth'
+import {
+  createUserWithEmailAndPassword, deleteUser, getAuth, inMemoryPersistence, setPersistence,
+  signInWithEmailAndPassword, signOut as signOutFirebase
+} from 'firebase/auth'
+import type { User } from 'firebase/auth'
 import { collection, deleteDoc, doc, getDoc, getDocs, query, runTransaction, serverTimestamp, where, writeBatch } from 'firebase/firestore'
 import InteractiveFuelPump from './InteractiveFuelPump'
-import { auth, db, firebaseConfigured } from './lib/firebase'
+import { auth, db, firebaseConfig, firebaseConfigured } from './lib/firebase'
 import { logout } from './lib/firebase-auth'
 import { createRecord, listRecords, subscribeRecords, updateRecord, type FirestoreRecord } from './lib/firestore'
 import { cashReconciliation, cashTotal, litres, rupees } from './utils/calculations'
@@ -63,6 +68,16 @@ function localDateInputValue() {
   const month = String(date.getMonth() + 1).padStart(2, '0')
   const day = String(date.getDate()).padStart(2, '0')
   return `${year}-${month}-${day}`
+}
+
+function workerLoginEmail(workerId: string) {
+  return `${workerId.trim().toLowerCase()}@fueltrack.app`
+}
+
+function secondaryWorkerAuth() {
+  const app = getApps().find((item) => item.name === 'SecondaryWorkerCreator')
+    ?? initializeApp(firebaseConfig, 'SecondaryWorkerCreator')
+  return getAuth(app)
 }
 
 function dateInputValue(value: number) {
@@ -217,6 +232,49 @@ function activeWorkerIdentity(role: Role, activeWorker: ActiveWorker | null) {
   return { uid: auth?.currentUser?.uid }
 }
 
+function workerProfileName(profile: FirestoreRecord) {
+  return String(profile.workerName ?? profile['Worker Name'] ?? profile.name ?? '').trim()
+}
+
+function workerProfileId(profile: FirestoreRecord) {
+  return String(profile.workerId ?? profile['Worker ID'] ?? profile.id).trim()
+}
+
+function workerProfileStatus(profile: FirestoreRecord) {
+  const status = String(profile.status ?? profile.Status ?? 'Active').toLowerCase()
+  return status === 'inactive' || status === 'disabled' ? 'Inactive' : 'Active'
+}
+
+async function syncWorkerDirectory(profiles: FirestoreRecord[]) {
+  const firestore = db
+  if (!firestore) throw new Error('Firebase is not configured')
+  const directoryEntries = new Map<string, Record<string, unknown>>()
+  profiles.forEach((profile) => {
+    const workerId = workerProfileId(profile)
+    const workerName = workerProfileName(profile)
+    if (!workerId || !workerName) return
+    directoryEntries.set(workerId, {
+      workerId,
+      workerName,
+      loginEmail: String(profile.loginEmail ?? workerLoginEmail(workerId)),
+      status: workerProfileStatus(profile),
+      loginReady: Boolean(profile.authUid)
+    })
+  })
+
+  const entries = Array.from(directoryEntries.entries())
+  for (let index = 0; index < entries.length; index += 400) {
+    const batch = writeBatch(firestore)
+    entries.slice(index, index + 400).forEach(([workerId, directoryEntry]) => {
+      batch.set(doc(firestore, 'worker_directory', workerId), {
+        ...directoryEntry,
+        updatedAt: serverTimestamp()
+      }, { merge: true })
+    })
+    await batch.commit()
+  }
+}
+
 function WorkersManagement() {
   const [workers, setWorkers] = useState<FirestoreRecord[]>([])
   const [editing, setEditing] = useState<FirestoreRecord | null>(null)
@@ -224,11 +282,14 @@ function WorkersManagement() {
   const [open, setOpen] = useState(false)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
+  const [showWorkerPassword, setShowWorkerPassword] = useState(false)
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
 
   const refresh = useCallback(async () => {
-    setWorkers(await listRecords('worker_profiles'))
+    const profiles = await listRecords('worker_profiles')
+    setWorkers(profiles)
+    await syncWorkerDirectory(profiles)
   }, [])
 
   useEffect(() => {
@@ -244,11 +305,10 @@ function WorkersManagement() {
   const beginEdit = (worker: FirestoreRecord) => {
     setEditing(worker)
     setValues({
-      'Worker Name': String(worker['Worker Name'] ?? worker.workerName ?? worker.name ?? ''),
-      'Mobile Number': String(worker['Mobile Number'] ?? worker.mobile ?? worker.phoneNumber ?? ''),
-      'Worker ID': String(worker['Worker ID'] ?? worker.workerId ?? ''),
-      Status: String(worker.Status ?? worker.status ?? 'Active')
+      'Worker Name': workerProfileName(worker),
+      'Worker Password': ''
     })
+    setShowWorkerPassword(false)
     setOpen(true)
     setError('')
     setSuccess('')
@@ -260,43 +320,105 @@ function WorkersManagement() {
     setError('')
     setSuccess('')
     try {
-      const workerName = values['Worker Name'].trim()
-      const mobileNumber = values['Mobile Number'].trim()
+      if (!db) throw new Error('Firebase is not configured')
+      const workerName = String(values['Worker Name'] ?? '').trim()
+      const password = values['Worker Password'] ?? ''
       if (!workerName) throw new Error('Worker Name is required')
-      if (!mobileNumber) throw new Error('Mobile Number is required')
-      const duplicate = workers.find((worker) => {
-        if (editing && worker.id === editing.id) return false
-        const existingMobile = String(worker['Mobile Number'] ?? worker.mobile ?? worker.phoneNumber ?? '').trim()
-        return existingMobile === mobileNumber
-      })
-      if (duplicate) throw new Error('A worker with this mobile number already exists')
-      const generatedId = `W${Date.now().toString().slice(-8)}`
-      const workerId = values['Worker ID'].trim() || generatedId
-      const record: Record<string, unknown> = {
-        'Worker Name': workerName,
-        'Mobile Number': mobileNumber,
+      const workerId = editing ? workerProfileId(editing) : `WRK-${Date.now().toString().slice(-8)}`
+      const hasAuthAccount = Boolean(editing?.authUid)
+      if (!hasAuthAccount && password.length < 6) {
+        throw new Error('Worker Password must be at least 6 characters long')
+      }
+      if (!editing && workers.some((worker) => workerProfileId(worker).toLowerCase() === workerId.toLowerCase())) {
+        throw new Error('A worker with this ID already exists. Please try again.')
+      }
+
+      const status = editing ? workerProfileStatus(editing) : 'Active'
+      const loginEmail = workerLoginEmail(workerId)
+      let authUid = String(editing?.authUid ?? '')
+      let secondaryAuth: ReturnType<typeof secondaryWorkerAuth> | null = null
+      let createdAuthUser: User | null = null
+      if (!authUid) {
+        secondaryAuth = secondaryWorkerAuth()
+        await signOutFirebase(secondaryAuth)
+        await setPersistence(secondaryAuth, inMemoryPersistence)
+        const credential = await createUserWithEmailAndPassword(secondaryAuth, loginEmail, password)
+        createdAuthUser = credential.user
+        authUid = credential.user.uid
+      }
+
+      const profileRef = editing
+        ? doc(db, 'worker_profiles', editing.id)
+        : doc(db, 'worker_profiles', workerId)
+      const profileData: Record<string, unknown> = {
+        workerId,
         'Worker ID': workerId,
+        workerName,
+        'Worker Name': workerName,
+        name: workerName,
+        loginEmail,
+        authUid,
+        Status: status,
+        status,
+        ...(auth?.currentUser ? { ownerUid: auth.currentUser.uid } : {}),
+        updatedAt: serverTimestamp()
+      }
+      const batch = writeBatch(db)
+      if (editing) batch.update(profileRef, profileData)
+      else batch.set(profileRef, { ...profileData, createdAt: serverTimestamp() })
+      batch.set(doc(db, 'worker_directory', workerId), {
         workerId,
         workerName,
-        mobile: mobileNumber,
-        Status: values.Status || 'Active',
-        status: values.Status || 'Active',
-        ...(auth?.currentUser ? { ownerUid: auth.currentUser.uid } : {})
+        loginEmail,
+        status,
+        loginReady: true,
+        updatedAt: serverTimestamp()
+      }, { merge: true })
+      batch.set(doc(db, 'users', authUid), {
+        role: 'WORKER',
+        deviceId: authUid,
+        workerId,
+        workerName,
+        active: status === 'Active',
+        updatedAt: serverTimestamp()
+      }, { merge: true })
+      batch.set(doc(db, 'device_sessions', authUid), {
+        uid: authUid,
+        role: 'WORKER',
+        workerId,
+        workerName,
+        status: status === 'Active' ? 'APPROVED' : 'REJECTED',
+        updatedAt: serverTimestamp()
+      }, { merge: true })
+
+      try {
+        await batch.commit()
+      } catch (saveError: unknown) {
+        if (createdAuthUser) {
+          try {
+            await deleteUser(createdAuthUser)
+          } catch (cleanupError: unknown) {
+            throw new Error(`${errorMessage(saveError)} Firebase Auth account cleanup failed: ${errorMessage(cleanupError)}`)
+          }
+        }
+        throw saveError
       }
-      if (editing) {
-        if ('name' in editing) record.name = record['Worker Name']
-        if ('mobile' in editing) record.mobile = record['Mobile Number']
-        if ('phoneNumber' in editing) record.phoneNumber = record['Mobile Number']
-        if ('status' in editing) record.status = record.Status
-        await updateRecord('worker_profiles', editing.id, record)
-      } else {
-        await createRecord('worker_profiles', record)
-      }
-      await refresh()
       setOpen(false)
       setEditing(null)
       setValues({})
       setSuccess(editing ? 'Worker updated.' : 'Worker added.')
+      if (secondaryAuth) {
+        try {
+          await signOutFirebase(secondaryAuth)
+        } catch (signOutError: unknown) {
+          setError(`Worker was saved, but the secondary Firebase Auth session could not be signed out: ${errorMessage(signOutError)}`)
+        }
+      }
+      try {
+        await refresh()
+      } catch (refreshError: unknown) {
+        setError(`Worker was saved, but the worker list could not be refreshed: ${errorMessage(refreshError)}`)
+      }
     } catch (e: unknown) {
       setError(errorMessage(e))
     } finally {
@@ -305,13 +427,41 @@ function WorkersManagement() {
   }
 
   const toggleStatus = async (worker: FirestoreRecord) => {
-    const name = String(worker['Worker Name'] ?? worker.workerName ?? worker.name ?? 'this worker')
-    const currentStatus = String(worker.Status ?? worker.status ?? 'Active')
-    const nextStatus = currentStatus === 'Active' ? 'Inactive' : 'Active'
+    const name = workerProfileName(worker) || 'This worker'
+    const nextStatus = workerProfileStatus(worker) === 'Active' ? 'Inactive' : 'Active'
     setError('')
     setSuccess('')
     try {
-      await updateRecord('worker_profiles', worker.id, { Status: nextStatus, status: nextStatus })
+      if (!db) throw new Error('Firebase is not configured')
+      const workerId = workerProfileId(worker)
+      const authUid = String(worker.authUid ?? '')
+      const workerName = workerProfileName(worker)
+      const loginEmail = String(worker.loginEmail ?? workerLoginEmail(workerId))
+      const batch = writeBatch(db)
+      batch.update(doc(db, 'worker_profiles', worker.id), {
+        Status: nextStatus,
+        status: nextStatus,
+        updatedAt: serverTimestamp()
+      })
+      batch.set(doc(db, 'worker_directory', workerId), {
+        workerId,
+        workerName,
+        loginEmail,
+        status: nextStatus,
+        loginReady: Boolean(authUid),
+        updatedAt: serverTimestamp()
+      }, { merge: true })
+      if (authUid) {
+        batch.set(doc(db, 'users', authUid), {
+          active: nextStatus === 'Active',
+          updatedAt: serverTimestamp()
+        }, { merge: true })
+        batch.set(doc(db, 'device_sessions', authUid), {
+          status: nextStatus === 'Active' ? 'APPROVED' : 'REJECTED',
+          updatedAt: serverTimestamp()
+        }, { merge: true })
+      }
+      await batch.commit()
       await refresh()
       setSuccess(`${name} is now ${nextStatus}.`)
     } catch (e: unknown) {
@@ -325,6 +475,7 @@ function WorkersManagement() {
         <button className="primary compact" onClick={() => {
           setEditing(null)
           setValues({ Status: 'Active' })
+          setShowWorkerPassword(false)
           setOpen(true)
           setError('')
           setSuccess('')
@@ -334,13 +485,18 @@ function WorkersManagement() {
       {success && <div className="success">{success}</div>}
       {open && <form className="form-card" onSubmit={(event) => { void save(event) }}>
         <label>Worker Name<input required value={values['Worker Name'] ?? ''} onChange={(event) => setValues({ ...values, 'Worker Name': event.target.value })} /></label>
-        <label>Mobile Number<input required inputMode="tel" value={values['Mobile Number'] ?? ''} onChange={(event) => setValues({ ...values, 'Mobile Number': event.target.value })} /></label>
-        <label>Worker ID <span className="muted">(Optional)</span><input value={values['Worker ID'] ?? ''} placeholder="Generated automatically if blank" onChange={(event) => setValues({ ...values, 'Worker ID': event.target.value })} /></label>
-        <label>Status <span className="muted">(Optional)</span>
-          <select value={values.Status ?? 'Active'} onChange={(event) => setValues({ ...values, Status: event.target.value })}>
-            <option>Active</option><option>Inactive</option>
-          </select>
-        </label>
+        {!editing?.authUid
+          ? <label>Worker Password
+            <span className="password-field">
+              <input required minLength={6} type={showWorkerPassword ? 'text' : 'password'} autoComplete="new-password"
+                value={values['Worker Password'] ?? ''} onChange={(event) => setValues({ ...values, 'Worker Password': event.target.value })} />
+              <button type="button" className="password-toggle" aria-label={showWorkerPassword ? 'Hide password' : 'Show password'}
+                onClick={() => setShowWorkerPassword((visible) => !visible)}>
+                {showWorkerPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+              </button>
+            </span>
+          </label>
+          : <p className="muted">Password reset for this account: {String(editing.loginEmail ?? workerLoginEmail(workerProfileId(editing)))} in Firebase Authentication.</p>}
         <div className="form-actions"><button type="button" className="secondary" onClick={() => setOpen(false)}>Cancel</button>
           <button className="primary compact" disabled={saving}>{saving ? 'Saving…' : editing ? 'Update Worker' : 'Save Worker'}</button>
         </div>
@@ -348,13 +504,13 @@ function WorkersManagement() {
       {loading ? <div className="empty"><div className="spinner" />Loading workers…</div> :
         workers.length === 0 ? <div className="empty"><h3>No workers yet</h3><p>Add a worker profile to enable direct worker selection.</p></div> :
         <div className="record-list">{workers.map((worker) => <article className="record worker-record" key={worker.id}>
-          <div><small>Worker Name</small><strong>{String(worker['Worker Name'] ?? worker.workerName ?? worker.name ?? '—')}</strong></div>
-          <div><small>Mobile Number</small><strong>{String(worker['Mobile Number'] ?? worker.mobile ?? worker.phoneNumber ?? '—')}</strong></div>
-          <div><small>Worker ID</small><strong>{String(worker['Worker ID'] ?? worker.workerId ?? worker.id)}</strong></div>
-          <div><small>Status</small><strong>{String(worker.Status ?? worker.status ?? '—')}</strong></div>
+          <div><small>Worker Name</small><strong>{workerProfileName(worker) || '—'}</strong></div>
+          <div><small>Login Email</small><strong>{worker.authUid ? String(worker.loginEmail ?? workerLoginEmail(workerProfileId(worker))) : 'Not configured'}</strong></div>
+          <div><small>Worker ID</small><strong>{workerProfileId(worker)}</strong></div>
+          <div><small>Status</small><strong>{workerProfileStatus(worker)}</strong></div>
           <div className="record-actions"><button type="button" className="secondary compact" onClick={() => beginEdit(worker)}><Pencil size={16} /> Edit / View</button>
             <button type="button" className="secondary compact" onClick={() => { void toggleStatus(worker) }}>
-              {String(worker.Status ?? worker.status ?? 'Active') === 'Active' ? 'Deactivate' : 'Activate'}
+              {workerProfileStatus(worker) === 'Active' ? 'Deactivate' : 'Activate'}
             </button></div>
         </article>)}</div>}
     </section>
@@ -2984,29 +3140,33 @@ function Cash({ role, activeWorker }: { role: Role; activeWorker: ActiveWorker |
   )
 }
 
-function workerProfileLabel(profile: FirestoreRecord) {
-  const name = profile.name ?? profile.workerName ?? profile['Worker Name']
-  const workerId = profile.workerId ?? profile['Worker ID'] ?? profile.id
-  const mobile = profile.mobile ?? profile['Mobile Number'] ?? profile.phoneNumber
-  return {
-    name: String(name || 'Unnamed worker'),
-    workerId: String(workerId || profile.id),
-    mobile: String(mobile || '—')
+type WorkerLoginProfile = ActiveWorker & { loginEmail: string; loginReady: boolean }
+
+function workerLoginError(error: unknown) {
+  const code = typeof error === 'object' && error !== null && 'code' in error ? String(error.code) : ''
+  if (code.startsWith('auth/invalid-credential') || code === 'auth/user-not-found' || code === 'auth/wrong-password') {
+    return 'Incorrect password. Please try again.'
   }
+  return errorMessage(error)
 }
 
-function WorkerPicker({ onSelect, onBack }: {
-  onSelect: (worker: ActiveWorker) => void
+function WorkerPicker({ onLogin, onBack }: {
+  onLogin: (worker: WorkerLoginProfile, password: string) => Promise<void>
   onBack: () => void
 }) {
   const [workers, setWorkers] = useState<FirestoreRecord[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [selectedWorker, setSelectedWorker] = useState<WorkerLoginProfile | null>(null)
+  const [password, setPassword] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
+  const [loginError, setLoginError] = useState('')
+  const [loggingIn, setLoggingIn] = useState(false)
 
   useEffect(() => {
     let active = true
-    void listRecords('worker_profiles').then((workerRecords) => {
-      if (active) setWorkers(workerRecords)
+    void listRecords('worker_directory').then((workerRecords) => {
+      if (active) setWorkers(workerRecords.filter((worker) => String(worker.status ?? '').toLowerCase() === 'active'))
     }).catch((e: unknown) => {
       if (active) setError(errorMessage(e))
     }).finally(() => {
@@ -3015,6 +3175,20 @@ function WorkerPicker({ onSelect, onBack }: {
     return () => { active = false }
   }, [])
 
+  const login = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!selectedWorker || !password) return
+    setLoginError('')
+    setLoggingIn(true)
+    try {
+      await onLogin(selectedWorker, password)
+    } catch (e: unknown) {
+      setLoginError(workerLoginError(e))
+    } finally {
+      setLoggingIn(false)
+    }
+  }
+
   return (
     <main className="auth-page">
       <button className="back" onClick={onBack}>← Back</button>
@@ -3022,21 +3196,58 @@ function WorkerPicker({ onSelect, onBack }: {
         <img className="brand-logo auth-logo" src="/logo.png" alt="FuelTrack" />
         <p className="eyebrow">WORKER MODE</p>
         <h1>Select your profile</h1>
-        <p className="muted">Choose your name to open the Worker Dashboard.</p>
+        <p className="muted">Choose your profile, then enter your password to open the Worker Dashboard.</p>
         {loading && <div className="empty compact-empty"><div className="spinner" />Loading workers…</div>}
         {!loading && error && <div className="error">{error}</div>}
         {!loading && !error && workers.length === 0 && <div className="empty compact-empty">No workers have been added yet.</div>}
         {!loading && !error && workers.length > 0 && <div className="worker-cards">
           {workers.map((worker) => {
-            const profile = workerProfileLabel(worker)
-            return <button className="login-card worker-card" key={worker.id} onClick={() => onSelect({ name: profile.name, workerId: profile.workerId })}>
+            const profile: WorkerLoginProfile = {
+              name: String(worker.workerName ?? 'Unnamed worker'),
+              workerId: String(worker.workerId ?? worker.id),
+              loginEmail: String(worker.loginEmail ?? workerLoginEmail(String(worker.workerId ?? worker.id))),
+              loginReady: Boolean(worker.loginReady)
+            }
+            return <button type="button" className="login-card worker-card" key={worker.id} onClick={() => {
+              setSelectedWorker(profile)
+              setPassword('')
+              setLoginError('')
+              setShowPassword(false)
+            }}>
               <span className="login-icon orange"><UserRound /></span>
-              <span><strong>{profile.name}</strong><small>Worker ID: {profile.workerId} · Mobile: {profile.mobile}</small></span>
+              <span><strong>{profile.name}</strong><small>Worker ID: {profile.workerId}</small></span>
               <ChevronRight />
             </button>
           })}
         </div>}
       </div>
+      {selectedWorker && <div className="dialog-backdrop">
+        {!selectedWorker.loginReady
+          ? <section className="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="worker-login-unconfigured">
+            <h2 id="worker-login-unconfigured">Worker login not configured</h2>
+            <p>Ask the Owner to set up Firebase Authentication for {selectedWorker.name} in Workers.</p>
+            <div className="confirm-actions"><button type="button" className="secondary" onClick={() => setSelectedWorker(null)}>Back</button></div>
+          </section>
+          : <form className="confirm-dialog worker-login-dialog" role="dialog" aria-modal="true" aria-labelledby="worker-login-heading" onSubmit={(event) => { void login(event) }}>
+            <h2 id="worker-login-heading">Enter password for {selectedWorker.name}</h2>
+            <p className="muted">{selectedWorker.loginEmail}</p>
+            <label>Password
+              <span className="password-field">
+                <input type={showPassword ? 'text' : 'password'} autoComplete="current-password" required value={password}
+                  onChange={(event) => setPassword(event.target.value)} />
+                <button type="button" className="password-toggle" aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  onClick={() => setShowPassword((visible) => !visible)}>
+                  {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                </button>
+              </span>
+            </label>
+            {loginError && <div className="error">{loginError}</div>}
+            <div className="confirm-actions">
+              <button type="button" className="secondary" onClick={() => setSelectedWorker(null)}>Cancel</button>
+              <button type="submit" className="primary" disabled={loggingIn || !password}>{loggingIn ? 'Signing in…' : 'Login'}</button>
+            </div>
+          </form>}
+      </div>}
     </main>
   )
 }
@@ -3187,7 +3398,28 @@ export default function App() {
         }
         try {
           const profile = await getDoc(doc(firestore, 'users', user.uid))
-          const userRole = profile.exists() ? profile.data().role : null
+          const userData = profile.exists() ? profile.data() : null
+          const userRole = userData?.role
+          if (userRole === 'WORKER') {
+            const workerId = String(userData?.workerId ?? '')
+            const workerName = String(userData?.workerName ?? '')
+            if (!workerId || !workerName || userData?.active !== true || user.email !== workerLoginEmail(workerId)) {
+              throw new Error('This Firebase account is not configured for Worker access.')
+            }
+            const profiles = await listRecords('worker_profiles', { workerId })
+            const workerProfile = profiles.find((item) => String(item.authUid ?? '') === user.uid)
+            if (!workerProfile || workerProfileStatus(workerProfile) !== 'Active') {
+              throw new Error('This worker profile is inactive or not linked to this Firebase account.')
+            }
+            if (active && currentValidation === validationId) {
+              setRole('WORKER')
+              setActiveWorker({ name: workerProfileName(workerProfile), workerId })
+              setShowLanding(false)
+              setWorkerPickerOpen(false)
+              setAccessError('')
+            }
+            return
+          }
           if (userRole !== 'OWNER' && userRole !== 'ADMIN') {
             await logout()
             if (active && currentValidation === validationId) {
@@ -3233,6 +3465,36 @@ export default function App() {
     setWorkerPickerOpen(true)
   }
 
+  const loginWorker = async (worker: WorkerLoginProfile, password: string) => {
+    if (!auth || !db) throw new Error('Firebase is not configured')
+    const credential = await signInWithEmailAndPassword(auth, workerLoginEmail(worker.workerId), password)
+    try {
+      const userProfile = await getDoc(doc(db, 'users', credential.user.uid))
+      const userData = userProfile.exists() ? userProfile.data() : null
+      if (userData?.role !== 'WORKER' || userData.workerId !== worker.workerId || userData.active !== true) {
+        throw new Error('This Firebase account is not configured for the selected worker.')
+      }
+      const profiles = await listRecords('worker_profiles', { workerId: worker.workerId })
+      const profile = profiles.find((item) => String(item.authUid ?? '') === credential.user.uid)
+      if (!profile || workerProfileStatus(profile) !== 'Active') {
+        throw new Error('This worker profile is inactive or not linked to this Firebase account.')
+      }
+      setActiveWorker({ name: workerProfileName(profile), workerId: worker.workerId })
+      setRole('WORKER')
+      setWorkerPickerOpen(false)
+      setShowLanding(false)
+      setAccessError('')
+    } catch (error: unknown) {
+      let logoutFailure = ''
+      try {
+        if (auth.currentUser?.uid === credential.user.uid) await logout()
+      } catch (logoutError: unknown) {
+        logoutFailure = ` Sign out failed: ${errorMessage(logoutError)}`
+      }
+      throw new Error(`${errorMessage(error)}${logoutFailure}`)
+    }
+  }
+
   const signOutOwner = async () => {
     try {
       await logout()
@@ -3257,11 +3519,7 @@ export default function App() {
   }} onBack={() => setLoginOpen(false)} />
   if (workerPickerOpen) {
     return <WorkerPicker
-      onSelect={(worker) => {
-        setActiveWorker(worker)
-        setRole('WORKER')
-        setWorkerPickerOpen(false)
-      }}
+      onLogin={loginWorker}
       onBack={() => { setWorkerPickerOpen(false); setShowLanding(true) }}
     />
   }
