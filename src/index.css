@@ -136,9 +136,9 @@ input:focus,select:focus { border-color:#315d91; box-shadow:0 0 0 3px rgba(49,93
 .pump-meter-grid input,.pump-price-litres input { margin-top:6px;padding:0 10px; }
 .pump-litres-box { min-width:0;min-height:72px;margin:8px 0;display:flex;flex-direction:column;justify-content:center;gap:3px;padding:10px;border:1px solid #cfe8d5;border-radius:12px;background:#effaf1; }
 .pump-litres-box strong { color:#14532d;font-size:1rem; }.pump-litres-box small { color:#51735a;font-size:.75rem; }
-.pump-testing-control { display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:8px;margin:8px 0 2px;padding:8px;border:1px solid #e5e9ef;border-radius:12px;background:#fafbfd; }
-.pump-testing-control span { color:#59677b;font-size:.74rem;font-weight:700;text-align:center; }.pump-testing-control.active { border-color:#f1d59d;background:#fff9eb; }
-.pump-testing-control .compact { min-height:38px;padding:0 10px;white-space:nowrap;font-size:.72rem; }
+.pump-testing-control { min-height:50px;display:flex;flex-direction:row;align-items:center;gap:11px;margin:8px 0 2px;padding:10px 12px;border:1px solid #e5e9ef;border-radius:12px;background:#fafbfd;cursor:pointer; }
+.pump-testing-control span { color:#59677b;font-size:.82rem;font-weight:750; }.pump-testing-control.active { border-color:#b9d8c2;background:#f0f9f2; }
+.pump-testing-control input[type="checkbox"] { width:21px;height:21px;flex:none;margin:0;padding:0;accent-color:#15803d; }
 .pump-autosave { color:#738094;font-size:.78rem;font-weight:700; }.pump-autosave.saved { color:#21824e; }.pump-autosave.error { color:#a52b2b; }
 .compact-total { margin:0;grid-template-columns:1fr auto; }.compact-total strong { grid-row:1/3; }
 .history-actions { display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:12px 0; }.history-account-collapsed { display:none; }

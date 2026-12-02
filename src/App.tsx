@@ -279,7 +279,7 @@ function parsePumpDraft(value: unknown, workerId: string, shiftId: string): Pump
       opening: Math.max(0, item.opening as number),
       closing: Math.max(0, item.closing as number),
       price: Math.max(0, item.price as number),
-      testingLitres: Math.max(0, item.testingLitres as number),
+      testingLitres: (item.testingLitres as number) > 0 ? 5 : 0,
       updatedAt: item.updatedAt as number
     }
   })
@@ -3011,13 +3011,16 @@ function PumpReading({ role, activeWorker }: { role: Role; activeWorker: ActiveW
             versions[pump] = localValue.updatedAt
             dirty[pump] = true
           } else if (serverRecord) {
+            const serverTestingLitres = Number(serverRecord.deductionLitres ?? (serverRecord.deductionApplied ? 5 : 0))
+            const testingLitres = serverTestingLitres > 0 ? 5 : 0
             values[pump] = {
               opening: Number(serverRecord.openingReading ?? serverRecord.opening ?? 0),
               closing: Number(serverRecord.closingReading ?? serverRecord.closing ?? 0),
               price: Number(serverRecord.fuelPrice ?? 0),
-              testingLitres: Number(serverRecord.deductionLitres ?? (serverRecord.deductionApplied ? 5 : 0))
+              testingLitres
             }
             versions[pump] = serverVersion || Date.now()
+            if (serverTestingLitres !== testingLitres) dirty[pump] = true
           } else if (localValue) {
             values[pump] = {
               opening: localValue.opening,
@@ -3305,15 +3308,11 @@ function PumpReading({ role, activeWorker }: { role: Role; activeWorker: ActiveW
                     </label>
                     <div className="pump-litres-box"><span>LITRES SOLD</span><strong>{netLitres.toFixed(2)} L</strong><small>@ ₹{price.toFixed(2)} / L</small></div>
                   </div>
-                  <div className={`pump-testing-control${value.testingLitres ? ' active' : ''}`}>
-                    <button type="button" className="secondary compact" disabled={!canEdit || value.testingLitres < 5}
-                      aria-label={`Remove 5 litre testing deduction from ${pump}`}
-                      onClick={() => updatePump(pump, { testingLitres: Math.max(0, value.testingLitres - 5) })}>-5 L</button>
-                    <span>{value.testingLitres ? `${value.testingLitres} L Testing` : 'No testing deduction'}</span>
-                    <button type="button" className="secondary compact" disabled={!canEdit}
-                      aria-label={`Add 5 litre testing deduction to ${pump}`}
-                      onClick={() => updatePump(pump, { testingLitres: value.testingLitres + 5 })}>+5 L Testing</button>
-                  </div>
+                  <label className={`pump-testing-control${value.testingLitres ? ' active' : ''}`}>
+                    <input type="checkbox" checked={value.testingLitres > 0} disabled={!canEdit}
+                      onChange={(event) => updatePump(pump, { testingLitres: event.target.checked ? 5 : 0 })} />
+                    <span>5 L Testing Deduction (-5 L)</span>
+                  </label>
                   {role !== 'WORKER' && <button className="primary" disabled={saving || value.closing < value.opening || price <= 0}
                     onClick={() => { void savePump(pump) }}>{saving ? 'Saving…' : `Save ${pump}`}</button>}
                 </article>
