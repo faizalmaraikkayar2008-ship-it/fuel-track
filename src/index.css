@@ -14,7 +14,7 @@ button { cursor: pointer; }
 .brand { display:flex; align-items:center; gap:10px; color:#10233f; }
 .brand-logo { display:block; object-fit:contain; }
 .landing-logo { width:92px;height:68px; }
-.welcome-logo { width:160px;height:180px;margin:0 auto 24px; }
+.interactive-fuel-pump { display:block;width:min(420px,90vw);height:auto;aspect-ratio:680 / 360;margin:0 auto 24px;overflow:visible;pointer-events:none; }
 .auth-logo { width:136px;height:154px;margin:0 auto 22px; }
 .setup-logo { width:136px;height:154px;margin-bottom:24px; }
 .header-brand { display:flex;align-items:center;gap:12px; }
@@ -116,7 +116,7 @@ input:focus,select:focus { border-color:#315d91; box-shadow:0 0 0 3px rgba(49,93
 .confirm-actions button { min-height:48px;display:inline-flex;align-items:center;justify-content:center;gap:8px; }
 .danger-button { min-height:48px;padding:0 18px;border:0;border-radius:12px;background:#a52b2b;color:#fff;font-weight:800; }
 @media (max-width: 767px) {
-  .welcome-logo { width:132px;height:148px;margin-bottom:18px; }
+  .interactive-fuel-pump { width:min(420px,100%);height:auto;margin-bottom:18px; }
   .auth-logo,.setup-logo { width:112px;height:128px; }
   .app-shell { grid-template-columns:minmax(0,1fr);grid-template-rows:56px minmax(0,1fr); }
   .session-bar { position:relative;z-index:40;grid-column:1;grid-row:1;min-height:56px;display:grid;grid-template-columns:44px minmax(0,1fr) auto;gap:8px;padding:4px 12px; }

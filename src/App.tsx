@@ -7,6 +7,7 @@ import {
 } from 'lucide-react'
 import { signInWithEmailAndPassword } from 'firebase/auth'
 import { collection, deleteDoc, doc, getDoc, getDocs, query, serverTimestamp, where, writeBatch } from 'firebase/firestore'
+import InteractiveFuelPump from './InteractiveFuelPump'
 import { auth, db, firebaseConfigured } from './lib/firebase'
 import { logout } from './lib/firebase-auth'
 import { createRecord, listRecords, subscribeRecords, updateRecord, type FirestoreRecord } from './lib/firestore'
@@ -103,7 +104,7 @@ function Landing({ onOwnerLogin, onWorker, error }: {
         <div className="brand"><img className="brand-logo landing-logo" src="/logo.png" alt="FuelTrack" /></div>
       </header>
       <section className="welcome">
-        <img className="brand-logo welcome-logo" src="/logo.png" alt="FuelTrack logo" />
+        <InteractiveFuelPump />
         <p className="eyebrow">PETROL BUNK MANAGEMENT</p>
         <h1>Welcome to FuelTrack</h1>
         <p className="subtitle">Manage shifts, stock, sales and accounts in one place.</p>
