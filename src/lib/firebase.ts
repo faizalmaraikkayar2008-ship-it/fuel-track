@@ -1,6 +1,7 @@
 import { initializeApp } from 'firebase/app'
 import { getAuth } from 'firebase/auth'
 import { getFirestore } from 'firebase/firestore'
+import { getMessaging, isSupported, type Messaging } from 'firebase/messaging'
 import { getStorage } from 'firebase/storage'
 
 export const firebaseConfig = {
@@ -17,3 +18,17 @@ export const firebaseApp = firebaseConfigured ? initializeApp(firebaseConfig) : 
 export const auth = firebaseApp ? getAuth(firebaseApp) : null
 export const db = firebaseApp ? getFirestore(firebaseApp) : null
 export const storage = firebaseApp ? getStorage(firebaseApp) : null
+export const firebaseVapidKey = 'BCOsya06TVotVyT74KIHD1uOp8YUTEFxD6uU5Y3HovBXRfgDnxCixudyzUweKzorp59V8iUMjS05LS6aY1GFvok'
+
+export async function getSupportedMessaging(): Promise<Messaging | null> {
+  if (!firebaseApp || !(await isSupported())) return null
+  return getMessaging(firebaseApp)
+}
+
+export async function registerFirebaseMessagingWorker() {
+  if (!firebaseConfigured) throw new Error('Firebase is not configured')
+  if (!('serviceWorker' in navigator)) throw new Error('Service workers are not supported in this browser')
+  const workerUrl = new URL('/firebase-messaging-sw.js', window.location.origin)
+  workerUrl.searchParams.set('firebaseConfig', JSON.stringify(firebaseConfig))
+  return navigator.serviceWorker.register(`${workerUrl.pathname}${workerUrl.search}`, { type: 'module' })
+}

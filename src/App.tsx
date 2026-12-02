@@ -11,9 +11,13 @@ import {
   signInWithEmailAndPassword, signOut as signOutFirebase, updatePassword
 } from 'firebase/auth'
 import type { User, UserCredential } from 'firebase/auth'
-import { collection, deleteDoc, doc, getDoc, getDocs, query, runTransaction, serverTimestamp, setDoc, where, writeBatch } from 'firebase/firestore'
+import { collection, deleteDoc, doc, getDoc, getDocs, onSnapshot, query, runTransaction, serverTimestamp, setDoc, where, writeBatch } from 'firebase/firestore'
+import { getToken } from 'firebase/messaging'
 import MiniaturePetrolBunk from './MiniaturePetrolBunk'
-import { auth, db, firebaseConfig, firebaseConfigured } from './lib/firebase'
+import {
+  auth, db, firebaseConfig, firebaseConfigured, firebaseVapidKey,
+  getSupportedMessaging, registerFirebaseMessagingWorker
+} from './lib/firebase'
 import { logout } from './lib/firebase-auth'
 import { createRecord, listRecords, subscribeRecords, updateRecord, type FirestoreRecord } from './lib/firestore'
 import { cashReconciliation, cashTotal, litres, rupees } from './utils/calculations'
@@ -57,6 +61,29 @@ const workerBottomNav = [
 
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : 'Something went wrong. Please try again.'
+}
+
+function playShiftNotificationSound() {
+  try {
+    const audioContext = new AudioContext()
+    const oscillator = audioContext.createOscillator()
+    const gain = audioContext.createGain()
+    oscillator.frequency.value = 880
+    gain.gain.setValueAtTime(0.16, audioContext.currentTime)
+    gain.gain.exponentialRampToValueAtTime(0.001, audioContext.currentTime + 0.3)
+    oscillator.connect(gain)
+    gain.connect(audioContext.destination)
+    oscillator.onended = () => { void audioContext.close() }
+    void audioContext.resume().then(() => {
+      oscillator.start()
+      oscillator.stop(audioContext.currentTime + 0.3)
+    }).catch((error: unknown) => {
+      console.error('Shift notification sound could not be played:', error)
+      void audioContext.close()
+    })
+  } catch (error: unknown) {
+    console.error('Shift notification sound could not be played:', error)
+  }
 }
 
 function ownerLoginEmail(mobile: string, countryCode: string) {
@@ -2974,6 +3001,11 @@ function Dashboard({ role, activeWorker }: { role: Role; activeWorker: ActiveWor
   const [approvalRecords, setApprovalRecords] = useState<FirestoreRecord[]>([])
   const [shiftSaving, setShiftSaving] = useState(false)
   const [shiftLoading, setShiftLoading] = useState(role === 'WORKER' && Boolean(activeWorker))
+  const [shiftNotification, setShiftNotification] = useState<{ id: string; workerName: string } | null>(null)
+  const [pushEnabled, setPushEnabled] = useState(false)
+  const [pushLoading, setPushLoading] = useState(false)
+  const [pushError, setPushError] = useState('')
+  const autoPushRequested = useRef(false)
   const isWorker = role === 'WORKER'
   const { prices, error: priceError } = useFuelPrices()
   const approvedRecords = approvalRecords.filter((record) => record.status === 'Approved')
@@ -2993,6 +3025,47 @@ function Dashboard({ role, activeWorker }: { role: Role; activeWorker: ActiveWor
       ['Pending Approvals', String(approvalRecords.filter((record) => record.status === 'Pending').length)],
       ['Approved Shifts', String(approvedRecords.length)],
     ]
+
+  const enablePushNotifications = useCallback(async () => {
+    setPushLoading(true)
+    setPushError('')
+    try {
+      if (!('Notification' in window)) throw new Error('Notifications are not supported in this browser')
+      if (Notification.permission === 'denied') {
+        throw new Error('Notifications are blocked. Allow them in your browser or device settings.')
+      }
+      const permission = Notification.permission === 'granted'
+        ? 'granted'
+        : await Notification.requestPermission()
+      if (permission !== 'granted') {
+        setPushError('Notification permission was not granted.')
+        return
+      }
+      const messaging = await getSupportedMessaging()
+      if (!messaging) throw new Error('Push notifications are not supported in this browser')
+      const registration = await registerFirebaseMessagingWorker()
+      const token = await getToken(messaging, { vapidKey: firebaseVapidKey, serviceWorkerRegistration: registration })
+      if (!token) throw new Error('Firebase did not return a registration token')
+      if (!db) throw new Error('Firebase is not configured')
+      await setDoc(doc(db, 'owner_fcm_tokens', token), {
+        token,
+        updatedAt: serverTimestamp(),
+        role: 'OWNER'
+      })
+      setPushEnabled(true)
+      setPushError('')
+    } catch (pushRegistrationError: unknown) {
+      setPushError(errorMessage(pushRegistrationError))
+    } finally {
+      setPushLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (isWorker || autoPushRequested.current) return
+    autoPushRequested.current = true
+    void enablePushNotifications()
+  }, [enablePushNotifications, isWorker])
 
   useEffect(() => {
     if (!isWorker || !activeWorker) return
@@ -3033,6 +3106,31 @@ function Dashboard({ role, activeWorker }: { role: Role; activeWorker: ActiveWor
     return () => { active = false; unsubscribe?.() }
   }, [isWorker])
 
+  useEffect(() => {
+    if (isWorker || !db) return
+    let active = true
+    let hasServerSnapshot = false
+    const submittedShifts = query(collection(db, 'shifts'), where('status', '==', 'Submitted'))
+    const unsubscribe = onSnapshot(submittedShifts, (snapshot) => {
+      if (!active) return
+      if (!hasServerSnapshot) {
+        if (snapshot.metadata.fromCache) return
+        hasServerSnapshot = true
+        return
+      }
+      const newlySubmitted = snapshot.docChanges().filter((change) => change.type === 'added')
+      const latest = newlySubmitted[newlySubmitted.length - 1]
+      if (!latest) return
+      const shift = latest.doc.data()
+      const workerName = String(shift.workerName ?? shift.workerId ?? 'A worker')
+      setShiftNotification({ id: latest.doc.id, workerName })
+      playShiftNotificationSound()
+    }, (snapshotError) => {
+      if (active) setError(errorMessage(snapshotError))
+    })
+    return () => { active = false; unsubscribe() }
+  }, [isWorker])
+
   const startShift = async () => {
     if (!activeWorker) {
       setError('The worker profile is not available')
@@ -3068,6 +3166,20 @@ function Dashboard({ role, activeWorker }: { role: Role; activeWorker: ActiveWor
       <div className="page-head"><div><p className="eyebrow">{role} DASHBOARD</p><h1>{isWorker ? `Your shift${activeWorker ? ` · ${activeWorker.name}` : ''}` : 'Good morning'}</h1>
         {isWorker && activeWorker && <p className="muted">Worker ID: {activeWorker.workerId}</p>}
       </div><button className="icon-button" aria-label="Notifications"><Bell /></button></div>
+      {!isWorker && <div className={`push-banner${pushEnabled ? ' push-banner-enabled' : ''}`} role="status">
+        <div>
+          <strong>{pushEnabled ? 'Push notifications are enabled' : 'Get shift updates on this device'}</strong>
+          <span>{pushEnabled ? 'You will be notified when a worker submits a shift.' : 'Enable push notifications to hear about completed shifts, even when FuelTrack is closed.'}</span>
+          {pushError && <span className="push-banner-error">{pushError}</span>}
+        </div>
+        {!pushEnabled && <button className="secondary compact" onClick={() => { void enablePushNotifications() }} disabled={pushLoading}>
+          {pushLoading ? 'Enabling…' : 'Enable Push Notifications 🔔'}
+        </button>}
+      </div>}
+      {!isWorker && shiftNotification && <div className="shift-notification-banner" role="alert">
+        <div><strong>Shift completed by {shiftNotification.workerName}</strong><span>A worker submitted a shift for your approval.</span></div>
+        <button type="button" className="icon-button" aria-label="Dismiss shift notification" onClick={() => setShiftNotification(null)}><X size={18} /></button>
+      </div>}
       <div className="stats-grid">{cards.map(([label, value]) => <article className="stat" key={label}><span>{label}</span><strong>{value}</strong></article>)}</div>
       {!isWorker && <section className="panel">
         <h2>Today's Approved Account Totals</h2>
