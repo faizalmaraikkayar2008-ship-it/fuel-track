@@ -1694,6 +1694,89 @@ function shiftReportFromApproval(approval: FirestoreRecord, workerId?: string): 
   }
 }
 
+type ShiftPumpSummary = {
+  fuelType: FuelType
+  pumps: Array<{ name: string; litres: number; amount: number }>
+  totalAmount: number
+}
+
+function pumpReadingLitres(record: FirestoreRecord) {
+  const hasNetLitres = ['netLitres', 'litres', 'Litres'].some((key) =>
+    record[key] !== undefined && record[key] !== null && record[key] !== ''
+  )
+  return hasNetLitres
+    ? recordNumber(record, 'netLitres', 'litres', 'Litres')
+    : Math.max(0, recordNumber(record, 'totalLitres') - recordNumber(record, 'deductionLitres', 'testingLitres'))
+}
+
+function shiftPumpSummaries(report: ShiftReportSnapshot): ShiftPumpSummary[] {
+  return fuelTypes.map((fuelType) => {
+    const pumpNamesForType = pumpNames.filter((name) => pumpFuelType(name) === fuelType)
+    const pumps = pumpNamesForType.map((name) => {
+      const records = report.pumpReadings.filter((record) =>
+        String(record.pumpName ?? record.pump ?? '').trim().toLowerCase() === name.toLowerCase()
+      )
+      const litres = records.reduce((sum, record) => sum + pumpReadingLitres(record), 0)
+      const amount = rupees(records.reduce((sum, record) => {
+        const savedAmount = recordAmount(record)
+        return sum + (savedAmount || rupees(pumpReadingLitres(record) * recordNumber(record, 'fuelPrice', 'ratePerLitre')))
+      }, 0))
+      return { name, litres, amount }
+    })
+    return {
+      fuelType,
+      pumps,
+      totalAmount: rupees(pumps.reduce((sum, pump) => sum + pump.amount, 0))
+    }
+  })
+}
+
+function shiftSettlement(report: ShiftReportSnapshot) {
+  const grossSales = rupees(report.totals.totalSales)
+  const creditAmount = rupees(report.totals.tankerAmount)
+  const expensesAndDuty = rupees(report.totals.expenses + report.totals.dutyPayments)
+  const finalNetSales = rupees(grossSales - creditAmount - expensesAndDuty)
+  const paytmCollected = report.paymentRecords.length
+    ? paytmSummary(report.paymentRecords).totalPaytm
+    : report.totals.paytmCollection
+  const collected = rupees(report.totals.cashCollection + paytmCollected)
+  const difference = rupees(collected - finalNetSales)
+  return {
+    grossSales,
+    creditAmount,
+    expensesAndDuty,
+    finalNetSales,
+    paytmCollected,
+    collected,
+    difference,
+    status: difference === 0 ? 'SETTLED' : difference < 0 ? 'SHORTAGE' : 'EXCESS'
+  }
+}
+
+function formatShiftLitres(value: number) {
+  return new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value)
+}
+
+function formatShiftAmount(value: number) {
+  return new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value)
+}
+
+function paytmSummary(records: FirestoreRecord[]) {
+  return records.reduce((summary, record) => {
+    const nightPaytm = recordNumber(record, 'nightPaytm')
+    const yesterdayPaytm = recordNumber(record, 'dutyPaytm')
+    const normalPaytm = rupees(nightPaytm - yesterdayPaytm)
+    const todayPaytm = recordNumber(record, 'todayPaytm')
+    return {
+      nightPaytm: rupees(summary.nightPaytm + nightPaytm),
+      yesterdayPaytm: rupees(summary.yesterdayPaytm + yesterdayPaytm),
+      normalPaytm: rupees(summary.normalPaytm + normalPaytm),
+      todayPaytm: rupees(summary.todayPaytm + todayPaytm),
+      totalPaytm: rupees(summary.totalPaytm + normalPaytm + todayPaytm)
+    }
+  }, { nightPaytm: 0, yesterdayPaytm: 0, normalPaytm: 0, todayPaytm: 0, totalPaytm: 0 })
+}
+
 function createShiftEditDraft(report: ShiftReportSnapshot): ShiftEditDraft {
   return {
     pumpReadings: report.pumpReadings.map((record) => ({ ...record })),
@@ -1982,66 +2065,89 @@ async function exportShiftPdf(report: ShiftReportSnapshot, details: {
     pdf.text(lines, margin, y)
     y += lines.length * 6
   }
+  const pumpGroups = shiftPumpSummaries(report)
+  const accountGroups = groupTankerEntries(report.tankerEntries)
+  const settlement = shiftSettlement(report)
+  const paytm = paytmSummary(report.paymentRecords)
+  const expensesTotal = rupees(report.totals.expenses)
+  const dutyTotal = rupees(report.totals.dutyPayments)
+
   write('FUELTRACK - DAILY SHIFT ACCOUNT', true)
   write(details.bunkName, true)
   write(`Worker: ${details.workerName} (${details.workerId})`)
   write(`Date: ${details.shiftDate} | Shift: ${details.shiftId} | Status: ${details.status}`)
   y += 3
-  const sections: Array<[string, FirestoreRecord[], (record: FirestoreRecord) => string]> = [
-    ['Pump Readings', report.pumpReadings, (record) =>
-      `${String(record.pumpName ?? record.pump ?? 'Pump')}: Opening ${recordNumber(record, 'openingReading', 'opening')}, Closing ${recordNumber(record, 'closingReading', 'closing')}, Total ${recordNumber(record, 'totalLitres').toFixed(3)} L, Deduction ${recordNumber(record, 'deductionLitres')} L, Net ${recordNumber(record, 'netLitres').toFixed(3)} L, Fuel ${recordNumber(record, 'fuelPrice').toFixed(2)}, Sales INR ${recordAmount(record).toFixed(2)}`],
-    ['Expenses', report.expenses, (record) =>
-      `${String(record.Category ?? record.category ?? 'Expense')} | INR ${recordAmount(record).toFixed(2)}`],
-    ['Duty Payments', report.dutyPayments, (record) =>
-      `${String(record['Person Name'] ?? record.personName ?? 'Duty')} | INR ${recordAmount(record).toFixed(2)}`],
-    ['Oil Sales', report.oilSales, (record) =>
-      `${String(record['Oil Name'] ?? 'Oil')} | ${recordNumber(record, 'Number of Bottles Sold', 'Quantity Sold')} bottles | INR ${recordAmount(record).toFixed(2)}`],
-    ['Distilled Water Sales', report.waterSales, (record) =>
-      `${String(record['Product Name'] ?? 'Water')} | ${recordNumber(record, 'Number of Bottles Sold', 'Number of Bottles')} bottles | INR ${recordAmount(record).toFixed(2)}`]
-  ]
-  sections.forEach(([title, records, format]) => {
-    write(title, true)
-    if (records.length === 0) write('No entries')
-    records.forEach((record) => write(format(record)))
+
+  write('SECTION 1 - INDIVIDUAL PUMP READINGS', true)
+  pumpGroups.forEach((group) => {
+    write(`${group.fuelType.toUpperCase()} CARD`, true)
+    group.pumps.forEach((pump) =>
+      write(`${pump.name} · ${formatShiftLitres(pump.litres)} L | INR ${formatShiftAmount(pump.amount)}`)
+    )
+    write(`${group.fuelType.toUpperCase()} TOTAL | INR ${formatShiftAmount(group.totalAmount)}`, true)
   })
-  write('Account Breakdown', true)
-  const tankerGroups = groupTankerEntries(report.tankerEntries)
-  if (tankerGroups.length === 0) write('No entries')
-  tankerGroups.forEach((vehicle) => {
-    write(vehicle.lorryName, true)
-    vehicle.entries.forEach((record, index) => write(
-      `Entry ${index + 1}: ${formatTankerLitres(recordNumber(record, 'litres', 'Litres'))} L | ${String(record.fuelType ?? 'Fuel')} | INR ${recordAmount(record).toFixed(2)} | ${recordDateLabel(record, 'createdAt', 'timestamp')}`
-    ))
-    const litreExpression = vehicle.entries
-      .map((record) => formatTankerLitres(recordNumber(record, 'litres', 'Litres')))
-      .join(' + ')
-    write(`Account Summary: ${litreExpression} = ${formatTankerLitres(vehicle.totalLitres)} L | INR ${vehicle.totalAmount.toFixed(2)}`)
-  })
-  const allTankerLitres = report.tankerEntries.reduce((sum, record) => sum + recordNumber(record, 'litres', 'Litres'), 0)
-  const allTankerAmount = rupees(report.tankerEntries.reduce((sum, record) => sum + recordAmount(record), 0))
-  write(`All Accounts Grand Total: ${formatTankerLitres(allTankerLitres)} L | INR ${allTankerAmount.toFixed(2)}`, true)
-  write('Cash Denomination', true)
-  const latestCash = report.cashEntries[0]
-  const denominations = typeof latestCash?.denominations === 'object' && latestCash.denominations !== null
-    ? Object.entries(latestCash.denominations as Record<string, unknown>)
-    : []
-  denominations.forEach(([value, quantity]) => write(`INR ${value} x ${String(quantity)} = INR ${(Number(value) * Number(quantity)).toFixed(2)}`))
-  report.paymentRecords.forEach((record) => {
-    write('Paytm Details', true)
-    write(`Night INR ${recordNumber(record, 'nightPaytm').toFixed(2)} | Yesterday Paytm INR ${recordNumber(record, 'dutyPaytm').toFixed(2)} | Normal INR ${recordNumber(record, 'normalPaytm').toFixed(2)} | Today's INR ${recordNumber(record, 'todayPaytm').toFixed(2)} | Total INR ${recordNumber(record, 'totalPaytm').toFixed(2)}`)
-  })
-  write('Final Reconciliation', true)
-  write(`Gross Sales: INR ${report.totals.totalSales.toFixed(2)} | Less Expenses and Duty Payments: INR ${(report.totals.expenses + report.totals.dutyPayments).toFixed(2)}`)
-  write(`Net Collectable: INR ${report.totals.netCollectable.toFixed(2)}`)
-  write(`Cash Collection: INR ${report.totals.cashCollection.toFixed(2)} | Paytm Collection: INR ${report.totals.paytmCollection.toFixed(2)}`)
-  write(`Total Accounted: INR ${report.totals.totalAccounted.toFixed(2)} | ${report.totals.reconciliationDifference >= 0 ? 'Excess' : 'Shortage'}: INR ${Math.abs(report.totals.reconciliationDifference).toFixed(2)}`)
-  write(`Expected Cash: INR ${report.totals.expectedCash.toFixed(2)} | Cash Counted: INR ${report.totals.cashCounted.toFixed(2)}`)
-  write(`Expected Paytm: INR ${report.totals.expectedPaytm.toFixed(2)} | Recorded Paytm: INR ${report.totals.paytmCollection.toFixed(2)}`)
-  write(`Final Shift Total: INR ${report.totals.finalShiftTotal.toFixed(2)}`, true)
+
+  write('SECTION 2 - ACCOUNT VEHICLES (CREDIT VEHICLES)', true)
+  if (accountGroups.length === 0) write('No account vehicle entries')
+  accountGroups.forEach((vehicle) =>
+    write(`${vehicle.lorryName} · ${formatShiftLitres(vehicle.totalLitres)} L | INR ${formatShiftAmount(vehicle.totalAmount)}`)
+  )
+  write(`TOTAL ACCOUNT CREDIT | INR ${formatShiftAmount(report.totals.tankerAmount)}`, true)
+
+  write('SECTION 3 - OIL, WATER & OTHER SALES', true)
+  write(`Total Oil & Lubricant Sales | INR ${formatShiftAmount(report.totals.oilSales)}`)
+  write(`Total Distilled Water Sales | INR ${formatShiftAmount(report.totals.waterSales)}`)
+
+  write('SECTION 4 - EXPENSES & DUTY PAYMENTS', true)
+  write('EXPENSES CARD', true)
+  report.expenses.forEach((record) =>
+    write(`${String(record.Category ?? record.category ?? 'Expense')} | INR ${formatShiftAmount(recordAmount(record))}`)
+  )
+  if (report.expenses.length === 0) write('No expenses')
+  write(`Total Expenses | INR ${formatShiftAmount(expensesTotal)}`, true)
+  write('DUTY PAYMENT CARD', true)
+  report.dutyPayments.forEach((record) =>
+    write(`${String(record['Person Name'] ?? record.personName ?? 'Duty')} | INR ${formatShiftAmount(recordAmount(record))}`)
+  )
+  if (report.dutyPayments.length === 0) write('No duty payments')
+  write(`Total Duty Payment | INR ${formatShiftAmount(dutyTotal)}`, true)
+  write('PAYTM SUMMARY CARD', true)
+  write(`Night Paytm | INR ${formatShiftAmount(paytm.nightPaytm)}`)
+  write(`Yesterday Paytm | INR ${formatShiftAmount(paytm.yesterdayPaytm)}`)
+  write(`Normal Paytm | INR ${formatShiftAmount(paytm.normalPaytm)}`)
+  write(`Today's Paytm | INR ${formatShiftAmount(paytm.todayPaytm)}`)
+  write(`Total Paytm | INR ${formatShiftAmount(paytm.totalPaytm)}`, true)
+
+  write('SECTION 5 - FINAL FUEL SALES SUMMARY & TOTAL SALES', true)
+  pumpGroups.forEach((group) =>
+    write(`Total ${group.fuelType} Sales | INR ${formatShiftAmount(group.totalAmount)}`)
+  )
+  write(`TOTAL FUEL SALES | INR ${formatShiftAmount(report.totals.pumpSales)}`, true)
+  write(`Fuel Sales | INR ${formatShiftAmount(report.totals.pumpSales)}`)
+  write(`Account Credit (already inside fuel sales) | INR ${formatShiftAmount(report.totals.tankerAmount)}`)
+  write(`Oil & Lubricant Sales | INR ${formatShiftAmount(report.totals.oilSales)}`)
+  write(`Distilled Water Sales | INR ${formatShiftAmount(report.totals.waterSales)}`)
+  write(`TOTAL SALES | INR ${formatShiftAmount(report.totals.totalSales)}`, true)
+  write(`Expenses | INR ${formatShiftAmount(expensesTotal)}`)
+  write(`Duty Payment | INR ${formatShiftAmount(dutyTotal)}`)
+  write(`Total Outgoing | INR ${formatShiftAmount(rupees(expensesTotal + dutyTotal))}`, true)
+
+  write('SECTION 6 - SETTLEMENT DIFFERENCE & FINAL NET SALES', true)
+  write(`SETTLEMENT: ${settlement.status}`, true)
+  write(`Expected Collection | INR ${formatShiftAmount(settlement.finalNetSales)}`)
+  write(`Total Collected (Cash + Paytm) | INR ${formatShiftAmount(settlement.collected)}`)
+  write(`Difference | INR ${formatShiftAmount(Math.abs(settlement.difference))} ${settlement.difference < 0 ? 'SHORTAGE' : settlement.difference > 0 ? 'EXCESS' : 'SETTLED'}`)
+  write(`Total Fuel Sales | INR ${formatShiftAmount(report.totals.pumpSales)}`)
+  write(`Total Oil & Lubricant Sales | INR ${formatShiftAmount(report.totals.oilSales)}`)
+  write(`Total Distilled Water Sales | INR ${formatShiftAmount(report.totals.waterSales)}`)
+  write(`TOTAL GROSS SALES | INR ${formatShiftAmount(settlement.grossSales)}`, true)
+  write(`Less: Credit Vehicle Amount (Account Credit) | - INR ${formatShiftAmount(settlement.creditAmount)}`)
+  write(`Less: Total Expenses & Duty Payment | - INR ${formatShiftAmount(settlement.expensesAndDuty)}`)
+  write(`FINAL NET SALES | INR ${formatShiftAmount(settlement.finalNetSales)}`, true)
   pdf.save(`FuelTrack-shift-${details.shiftId}.pdf`)
 }
 
-function ShiftReportReceipt({ report, workerName, workerId, shiftId, shiftDate, bunkName, reportId, status, includeTankerBreakdown = true }: {
+function ShiftReportReceipt({ report, workerName, workerId, shiftId, shiftDate, bunkName, reportId, status }: {
   report: ShiftReportSnapshot
   workerName: string
   workerId: string
@@ -2050,47 +2156,22 @@ function ShiftReportReceipt({ report, workerName, workerId, shiftId, shiftDate, 
   bunkName: string
   reportId: string
   status: string
-  includeTankerBreakdown?: boolean
 }) {
-  const totalDeductions = rupees(report.totals.expenses + report.totals.dutyPayments)
-  const cashReconciliationResult = cashReconciliation(report.totals.cashCounted, report.totals.expectedCash)
-  const paytmDifference = rupees(report.totals.paytmCollection - report.totals.expectedPaytm)
-  const paytmReconciliationLabel = paytmDifference === 0
-    ? 'Exact Match'
-    : `${paytmDifference > 0 ? 'Recorded excess' : 'Recorded shortage'} · ₹${Math.abs(paytmDifference).toFixed(2)}`
-  const cashDifferenceLabel = `${cashReconciliationResult.status === 'MATCHED'
-    ? 'Exact Match'
-    : cashReconciliationResult.status === 'SHORTAGE' ? 'Shortage' : 'Excess'} · ₹${Math.abs(cashReconciliationResult.difference).toFixed(2)}`
-  const accountDifferenceLabel = report.totals.reconciliationDifference === 0
-    ? 'Exact Match'
-    : `${report.totals.reconciliationDifference > 0 ? 'Excess' : 'Shortage'} · ₹${Math.abs(report.totals.reconciliationDifference).toFixed(2)}`
-  const lineSection = (title: string, lines: string[], subtotal: number, subtotalLabel = title) => (
-    <section className="receipt-section">
-      <h3>{title}</h3>
-      {lines.length === 0 ? <p className="receipt-empty">No entries</p> :
-        <ol>{lines.map((line, index) => <li key={`${title}-${index}`}>{line}</li>)}</ol>}
-      <div className="receipt-subtotal"><span>Total {subtotalLabel}</span><strong>₹{subtotal.toFixed(2)}</strong></div>
-    </section>
-  )
-  const pumpLines = report.pumpReadings.map((record) =>
-    `${String(record.pumpName ?? record.pump ?? 'Pump')} | ${recordNumber(record, 'openingReading', 'opening')} → ${recordNumber(record, 'closingReading', 'closing')} | Total ${recordNumber(record, 'totalLitres').toFixed(3)} L | Deduction ${recordNumber(record, 'deductionLitres')} L | Net ${recordNumber(record, 'netLitres', 'litres').toFixed(3)} L × ₹${recordNumber(record, 'fuelPrice', 'ratePerLitre').toFixed(2)} = ₹${recordAmount(record).toFixed(2)}`
-  )
-  const oilLines = report.oilSales.map((record) =>
-    `${String(record['Oil Name'] ?? record.itemName ?? 'Oil item')} | ${recordNumber(record, 'Number of Bottles Sold', 'Quantity Sold')} bottles × ₹${recordNumber(record, 'Price per Bottle', 'Price Per Litre', 'price').toFixed(2)} = ₹${recordAmount(record).toFixed(2)}`
-  )
-  const waterLines = report.waterSales.map((record) =>
-    `${String(record['Product Name'] ?? record.itemName ?? 'Water item')} | ${recordNumber(record, 'Number of Bottles Sold', 'Number of Bottles')} bottles × ₹${recordNumber(record, 'Bottle Price', 'price').toFixed(2)} = ₹${recordAmount(record).toFixed(2)}`
-  )
-  const expenseLines = report.expenses.map((record) =>
-    `${String(record.Category ?? record.category ?? 'Expense')} | ₹${recordAmount(record).toFixed(2)}`
-  )
-  const dutyLines = report.dutyPayments.map((record) =>
-    `${String(record['Person Name'] ?? record.personName ?? 'Duty')} | ₹${recordAmount(record).toFixed(2)}`
-  )
+  const pumpGroups = shiftPumpSummaries(report)
+  const accountGroups = groupTankerEntries(report.tankerEntries)
+  const settlement = shiftSettlement(report)
+  const paytm = paytmSummary(report.paymentRecords)
+  const displayedPaytmTotal = report.paymentRecords.length ? paytm.totalPaytm : report.totals.paytmCollection
+  const totalOutgoing = rupees(report.totals.expenses + report.totals.dutyPayments)
   const latestCash = report.cashEntries[0]
   const denominations = typeof latestCash?.denominations === 'object' && latestCash.denominations !== null
     ? Object.entries(latestCash.denominations as Record<string, unknown>)
     : []
+  const moneyRow = (label: string, amount: number, strong = false) => (
+    <li className={strong ? 'receipt-total-row' : undefined} key={label}>
+      <span>{label}</span><strong>₹{formatShiftAmount(amount)}</strong>
+    </li>
+  )
 
   return (
     <section className="receipt-content">
@@ -2102,53 +2183,130 @@ function ShiftReportReceipt({ report, workerName, workerId, shiftId, shiftDate, 
         <span><b>Worker</b> {workerName} · {workerId}</span><span><b>Date</b> {shiftDate}</span><span><b>Shift ID / Status</b> {shiftId} · {status}</span>
       </div>
       <div className="receipt-sections">
-        {lineSection('Pump Sales', pumpLines, report.totals.pumpSales)}
-        {includeTankerBreakdown && <section className="receipt-section">
-          <h3>Account Breakdown</h3>
-          <TankerVehicleBreakdown entries={report.tankerEntries} />
-        </section>}
-        {lineSection('Oil Sales', oilLines, report.totals.oilSales)}
-        {lineSection('Distilled Water Sales', waterLines, report.totals.waterSales, 'Water Sales')}
-        {lineSection('Expenses', expenseLines, report.totals.expenses)}
-        {lineSection('Duty Payments', dutyLines, report.totals.dutyPayments)}
+        <h3 className="receipt-group-heading">SECTION 1 · INDIVIDUAL PUMP READINGS</h3>
+        {pumpGroups.map((group) => <section className="receipt-section" key={group.fuelType}>
+          <h3>{group.fuelType.toUpperCase()} CARD</h3>
+          <ul className="receipt-item-list">
+            {group.pumps.map((pump) =>
+              <li key={pump.name}><span>{pump.name} · {formatShiftLitres(pump.litres)} L</span><strong>₹{formatShiftAmount(pump.amount)}</strong></li>
+            )}
+            {moneyRow(`${group.fuelType.toUpperCase()} TOTAL`, group.totalAmount, true)}
+          </ul>
+        </section>)}
+
+        <h3 className="receipt-group-heading">SECTION 2 · ACCOUNT VEHICLES (CREDIT VEHICLES)</h3>
+        <section className="receipt-section">
+          <h3>ACCOUNT VEHICLES CARD</h3>
+          {accountGroups.length === 0 ? <p className="receipt-empty">No account vehicle entries</p> :
+            <ul className="receipt-item-list">{accountGroups.map((vehicle) =>
+              <li key={vehicle.key}>
+                <span>{vehicle.lorryName} · {formatShiftLitres(vehicle.totalLitres)} L</span>
+                <strong>₹{formatShiftAmount(vehicle.totalAmount)}</strong>
+              </li>
+            )}</ul>}
+          <div className="receipt-subtotal"><span>TOTAL ACCOUNT CREDIT</span><strong>₹{formatShiftAmount(report.totals.tankerAmount)}</strong></div>
+        </section>
+
+        <h3 className="receipt-group-heading">SECTION 3 · OIL, WATER &amp; OTHER SALES</h3>
+        <section className="receipt-section">
+          <h3>OIL, WATER &amp; OTHER SALES CARD</h3>
+          <ul className="receipt-item-list">
+            {moneyRow('Total Oil & Lubricant Sales', report.totals.oilSales)}
+            {moneyRow('Total Distilled Water Sales', report.totals.waterSales)}
+          </ul>
+        </section>
+
+        <h3 className="receipt-group-heading">SECTION 4 · EXPENSES &amp; DUTY PAYMENTS</h3>
+        <section className="receipt-section">
+          <h3>EXPENSES CARD</h3>
+          {report.expenses.length === 0 ? <p className="receipt-empty">No expenses</p> :
+            <ul className="receipt-item-list">{report.expenses.map((record, index) =>
+              <li key={record.id || `expense-${index}`}>
+                <span>{String(record.Category ?? record.category ?? 'Expense')}</span><strong>₹{formatShiftAmount(recordAmount(record))}</strong>
+              </li>
+            )}</ul>}
+          <div className="receipt-subtotal"><span>Total Expenses</span><strong>₹{formatShiftAmount(report.totals.expenses)}</strong></div>
+        </section>
+        <section className="receipt-section">
+          <h3>DUTY PAYMENT CARD</h3>
+          {report.dutyPayments.length === 0 ? <p className="receipt-empty">No duty payments</p> :
+            <ul className="receipt-item-list">{report.dutyPayments.map((record, index) =>
+              <li key={record.id || `duty-${index}`}>
+                <span>{String(record['Person Name'] ?? record.personName ?? 'Duty')}</span><strong>₹{formatShiftAmount(recordAmount(record))}</strong>
+              </li>
+            )}</ul>}
+          <div className="receipt-subtotal"><span>Total Duty Payment</span><strong>₹{formatShiftAmount(report.totals.dutyPayments)}</strong></div>
+        </section>
+        <section className="receipt-section">
+          <h3>PAYTM SUMMARY CARD</h3>
+          <ul className="receipt-item-list">
+            {moneyRow('Night Paytm', paytm.nightPaytm)}
+            {moneyRow('Yesterday Paytm', paytm.yesterdayPaytm)}
+            {moneyRow('Normal Paytm', paytm.normalPaytm)}
+            {moneyRow("Today's Paytm", paytm.todayPaytm)}
+            {moneyRow('Total Paytm', displayedPaytmTotal, true)}
+          </ul>
+        </section>
+
+        <h3 className="receipt-group-heading">SECTION 5 · FINAL FUEL SALES SUMMARY &amp; TOTAL SALES</h3>
+        <section className="receipt-section">
+          <h3>FINAL FUEL SALES SUMMARY CARD</h3>
+          <ul className="receipt-item-list">
+            {pumpGroups.map((group) => moneyRow(`Total ${group.fuelType} Sales`, group.totalAmount))}
+            {moneyRow('TOTAL FUEL SALES', report.totals.pumpSales, true)}
+          </ul>
+        </section>
+        <section className="receipt-section">
+          <h3>TOTAL SALES CARD</h3>
+          <ul className="receipt-item-list">
+            {moneyRow('Fuel Sales', report.totals.pumpSales)}
+            {moneyRow('Account Credit (already inside fuel sales)', report.totals.tankerAmount)}
+            {moneyRow('Oil & Lubricant Sales', report.totals.oilSales)}
+            {moneyRow('Distilled Water Sales', report.totals.waterSales)}
+            {moneyRow('TOTAL SALES', report.totals.totalSales, true)}
+          </ul>
+        </section>
+        <section className="receipt-section">
+          <h3>OUTGOING CARD</h3>
+          <ul className="receipt-item-list">
+            {moneyRow('Expenses', report.totals.expenses)}
+            {moneyRow('Duty Payment', report.totals.dutyPayments)}
+            {moneyRow('Total Outgoing', totalOutgoing, true)}
+          </ul>
+        </section>
+
+        <h3 className="receipt-group-heading">SECTION 6 · SETTLEMENT DIFFERENCE &amp; FINAL NET SALES</h3>
+        <section className="receipt-section settlement-section">
+          <h3>SETTLEMENT DIFFERENCE CARD</h3>
+          <span className={`settlement-badge ${settlement.status.toLowerCase()}`}>{settlement.status}</span>
+          <ul className="receipt-item-list">
+            {moneyRow('Expected Collection', settlement.finalNetSales)}
+            {moneyRow('Cash Collected', report.totals.cashCollection)}
+            {moneyRow('Paytm Collected', settlement.paytmCollected)}
+            {moneyRow('Total Collected (Cash + Paytm)', settlement.collected, true)}
+            {moneyRow('Difference', Math.abs(settlement.difference))}
+          </ul>
+          {denominations.length > 0 && <div className="receipt-cash-details">
+            <h4>Cash denomination details</h4>
+            <ul className="receipt-item-list">{denominations.map(([denomination, count]) =>
+              <li key={denomination}>
+                <span>₹{denomination} × {String(count)}</span>
+                <strong>₹{formatShiftAmount(Number(denomination) * Number(count))}</strong>
+              </li>
+            )}</ul>
+          </div>}
+        </section>
+        <section className="final-summary receipt-calculation">
+          <h3>SALES CALCULATION &amp; DAILY CALCULATION SUMMARY</h3>
+          <div><span>Total Fuel Sales</span><strong>₹{formatShiftAmount(report.totals.pumpSales)}</strong></div>
+          <div><span>Total Oil &amp; Lubricant Sales</span><strong>₹{formatShiftAmount(report.totals.oilSales)}</strong></div>
+          <div><span>Total Distilled Water Sales</span><strong>₹{formatShiftAmount(report.totals.waterSales)}</strong></div>
+          <div className="receipt-calc-total"><span>TOTAL GROSS SALES</span><strong>₹{formatShiftAmount(settlement.grossSales)}</strong></div>
+          <div><span>Less: Credit Vehicle Amount (Account Credit)</span><strong>- ₹{formatShiftAmount(settlement.creditAmount)}</strong></div>
+          <div><span>Less: Total Expenses &amp; Duty Payment</span><strong>- ₹{formatShiftAmount(settlement.expensesAndDuty)}</strong></div>
+          <div className="receipt-final-net"><span>FINAL NET SALES</span><strong>₹{formatShiftAmount(settlement.finalNetSales)}</strong></div>
+        </section>
       </div>
-      <section className="receipt-section cash-section">
-        <h3>Cash Counted</h3>
-        {report.cashEntries.length > 0 && <ul>{report.cashEntries.map((record) =>
-          <li key={record.id}>Count saved {recordDateLabel(record, 'createdAt', 'timestamp')} · ₹{recordAmount(record).toFixed(2)}</li>
-        )}</ul>}
-        {denominations.length > 0 && <ul>{denominations.map(([denomination, count]) =>
-          <li key={denomination}>₹{denomination} × {String(count)} = ₹{(Number(denomination) * Number(count)).toFixed(2)}</li>
-        )}</ul>}
-        <div className="receipt-subtotal"><span>Actual Cash Counted (Denomination Total)</span><strong>₹{report.totals.cashCounted.toFixed(2)}</strong></div>
-      </section>
-      <section className="receipt-section cash-section">
-        <h3>Paytm Details</h3>
-        {report.paymentRecords.length === 0 ? <p className="receipt-empty">No Paytm payment record</p> :
-          report.paymentRecords.map((record) => <ul key={record.id}>
-            <li>Night Paytm: ₹{recordNumber(record, 'nightPaytm').toFixed(2)}</li>
-            <li>Yesterday Paytm: ₹{recordNumber(record, 'dutyPaytm').toFixed(2)}</li>
-            <li>Normal Paytm: ₹{recordNumber(record, 'normalPaytm').toFixed(2)}</li>
-            <li>Today's Paytm: ₹{recordNumber(record, 'todayPaytm').toFixed(2)}</li>
-            <li>Total Paytm: ₹{recordNumber(record, 'totalPaytm').toFixed(2)}</li>
-          </ul>)}
-      </section>
-      <section className="final-summary">
-        <h3>Final Shift Totals</h3>
-        <div><span>Gross Sales (Pump + Oil + Water)</span><strong>₹{report.totals.totalSales.toFixed(2)}</strong></div>
-        <div><span>Less: Expenses &amp; Duty Payments</span><strong>₹{totalDeductions.toFixed(2)}</strong></div>
-        <div><span>Net Collectable</span><strong>₹{report.totals.netCollectable.toFixed(2)}</strong></div>
-        <div><span>Cash Collection (Cash Denomination)</span><strong>₹{report.totals.cashCollection.toFixed(2)}</strong></div>
-        <div><span>Paytm Collection</span><strong>₹{report.totals.paytmCollection.toFixed(2)}</strong></div>
-        <div><span>Total Accounted (Cash + Paytm)</span><strong>₹{report.totals.totalAccounted.toFixed(2)}</strong></div>
-        <div><span>Cash + Paytm Reconciliation</span><strong>{accountDifferenceLabel}</strong></div>
-        <div><span>Total Account Entries</span><strong>₹{report.totals.tankerAmount.toFixed(2)}</strong></div>
-        <div><span>Expected Cash</span><strong>₹{report.totals.expectedCash.toFixed(2)}</strong></div>
-        <div><span>Cash Count vs Expected Cash</span><strong>{cashDifferenceLabel}</strong></div>
-        <div><span>Expected Paytm</span><strong>₹{report.totals.expectedPaytm.toFixed(2)}</strong></div>
-        <div><span>Paytm Reconciliation</span><strong>{paytmReconciliationLabel}</strong></div>
-        <div><span>Final Shift Total</span><strong>₹{report.totals.finalShiftTotal.toFixed(2)}</strong></div>
-      </section>
     </section>
   )
 }
@@ -2428,6 +2586,7 @@ function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: Active
         submittedAt: new Date(),
         totals: finalReport.totals
       }, ...previous])
+      setExpandedHistoryId(approvalRef.id)
       setSuccess('Shift submitted to the owner for approval.')
     } catch (e: unknown) {
       setError(errorMessage(e))
@@ -2476,6 +2635,7 @@ function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: Active
             const report = isEditing && editDraft
               ? createShiftReport(prepareShiftEditDraft(editDraft))
               : shiftReportFromApproval(shift, role === 'WORKER' ? activeWorker?.workerId : undefined)
+            const settlement = shiftSettlement(report)
             const updateDraftRecord = (
               collectionName: keyof ShiftEditDraft,
               index: number,
@@ -2493,16 +2653,13 @@ function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: Active
                 {Boolean(shift.correctionNote) && <span className="no-print">Correction requested: {String(shift.correctionNote)}</span>}
               </div>
               <div className="history-summary-grid">
-                <div><span>Gross Sales</span><strong>₹{report.totals.totalSales.toFixed(2)}</strong></div>
-                <div><span>Net Collectable</span><strong>₹{report.totals.netCollectable.toFixed(2)}</strong></div>
-                <div><span>Cash Collection</span><strong>₹{report.totals.cashCollection.toFixed(2)}</strong></div>
-                <div><span>Paytm Collection</span><strong>₹{report.totals.paytmCollection.toFixed(2)}</strong></div>
-                <div><span>Total Accounted</span><strong>₹{report.totals.totalAccounted.toFixed(2)}</strong></div>
-                <div><span>Shortage / Excess</span><strong>{report.totals.reconciliationDifference === 0
-                  ? 'Balanced'
-                  : `${report.totals.reconciliationDifference > 0 ? 'Excess' : 'Shortage'} ₹${Math.abs(report.totals.reconciliationDifference).toFixed(2)}`}</strong></div>
+                <div><span>Gross Sales</span><strong>₹{formatShiftAmount(report.totals.totalSales)}</strong></div>
+                <div><span>Final Net Sales</span><strong>₹{formatShiftAmount(settlement.finalNetSales)}</strong></div>
+                <div><span>Cash Collection</span><strong>₹{formatShiftAmount(report.totals.cashCollection)}</strong></div>
+                <div><span>Paytm Collection</span><strong>₹{formatShiftAmount(settlement.paytmCollected)}</strong></div>
+                <div><span>Total Accounted</span><strong>₹{formatShiftAmount(settlement.collected)}</strong></div>
+                <div><span>Settlement</span><strong>{settlement.status} · ₹{formatShiftAmount(Math.abs(settlement.difference))}</strong></div>
               </div>
-              <TankerVehicleBreakdown entries={report.tankerEntries} emptyMessage="No account entries are recorded for this shift." />
               {isEditing && editDraft && <form className="form-card shift-edit-form no-print" onSubmit={(event) => {
                 event.preventDefault()
                 void saveHistoryChanges(shift)
@@ -2654,7 +2811,6 @@ function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: Active
                   bunkName={bunkName}
                   reportId={reportId}
                   status={shiftStatus}
-                  includeTankerBreakdown={false}
                 />
               </div>
               <div className="history-actions no-print">

@@ -149,6 +149,24 @@ input:focus,select:focus { border-color:#315d91; box-shadow:0 0 0 3px rgba(49,93
 .history-summary-grid { display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:12px 0; }
 .history-summary-grid > div { min-width:0;display:flex;flex-direction:column;gap:4px;padding:10px 12px;border:1px solid #e4e8ed;border-radius:12px;background:#fafbfd; }
 .history-summary-grid span { color:#7b8797;font-size:.73rem; }.history-summary-grid strong { color:#10233f;font-size:.9rem;overflow-wrap:anywhere; }
+.receipt-group-heading { grid-column:1/-1;margin:10px 0 -4px;color:#526176;font-size:.8rem;font-weight:900;letter-spacing:.08em; }
+.receipt-item-list { margin:0;padding:0!important;list-style:none; }
+.receipt-item-list li { display:flex;align-items:flex-start;justify-content:space-between;gap:12px;border-bottom:1px solid #edf0f4;padding:8px 0; }
+.receipt-item-list li:last-child { border-bottom:0; }
+.receipt-item-list li > span { min-width:0;overflow-wrap:anywhere; }
+.receipt-item-list li > strong { flex:none;text-align:right;color:#10233f;white-space:nowrap; }
+.receipt-item-list .receipt-total-row { margin-top:5px;border-top:1px solid #ccd5df;border-bottom:0;padding-top:10px;font-weight:850; }
+.receipt-item-list .receipt-total-row > span,.receipt-item-list .receipt-total-row > strong { color:#10233f;font-weight:900; }
+.settlement-badge { display:inline-flex;margin:0 0 8px;padding:5px 10px;border-radius:999px;font-size:.72rem;font-weight:900;letter-spacing:.07em; }
+.settlement-badge.settled { background:#e8f7ed;color:#17623a; }
+.settlement-badge.shortage { background:#fff0ef;color:#a52b2b; }
+.settlement-badge.excess { background:#fff5df;color:#8b4b10; }
+.receipt-cash-details { margin-top:12px;padding-top:10px;border-top:1px solid #e4e8ed; }
+.receipt-cash-details h4 { margin:0 0 5px;color:#526176;font-size:.78rem; }
+.receipt-calculation { grid-column:1/-1; }
+.receipt-calculation .receipt-calc-total { border-top:1px solid rgba(255,255,255,.35);font-weight:850; }
+.receipt-calculation .receipt-final-net { border-bottom:0!important;font-size:1.04rem!important;font-weight:900; }
+.receipt-calculation .receipt-final-net strong { color:#fff; }
 .shift-edit-form > h3 { margin:0;color:#10233f; }.shift-edit-row { min-width:0;border:1px solid #dfe5ec;border-radius:12px;padding:14px; }.shift-edit-row legend { padding:0 6px;color:#10233f;font-weight:700; }
 .shift-edit-form .confirm-actions { display:flex;justify-content:flex-end;gap:10px; }
 .password-field { position:relative;display:block;width:100%; }
