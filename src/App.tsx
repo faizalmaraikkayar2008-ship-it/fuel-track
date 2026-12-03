@@ -1351,6 +1351,11 @@ function GenericModule({ title, collectionName, fields, role, activeWorker }: {
         recordValues.Price = Number(values.Price)
       } else if (collectionName === 'expenses') {
         recordValues.Amount = Number(values.Amount)
+        if (editingRecord) {
+          for (const amountField of ['amount', 'totalAmount', 'Total Amount', 'total', 'Total']) {
+            if (amountField in editingRecord) recordValues[amountField] = Number(values.Amount)
+          }
+        }
       } else if (collectionName === 'duty_payments') {
         recordValues.Amount = Number(values.Amount)
         recordValues['Person Name'] = String(values['Person Name'] ?? '').trim()
@@ -1364,10 +1369,23 @@ function GenericModule({ title, collectionName, fields, role, activeWorker }: {
         recordValues['Bottle Price'] = Number(values['Bottle Price'])
         recordValues['Number of Bottles Sold'] = Number(values['Number of Bottles Sold'])
         recordValues['Total Amount'] = Number(values['Number of Bottles Sold']) * Number(values['Bottle Price'])
+        if (editingRecord) {
+          for (const amountField of ['totalAmount', 'amount', 'total', 'Total']) {
+            if (amountField in editingRecord) recordValues[amountField] = recordValues['Total Amount']
+          }
+        }
       }
       if (collectionName === 'duty_payments' && role === 'WORKER') {
         if (!activeShift || !activeWorker) throw new Error('Start a new shift before adding duty payments')
-        await saveWorkerDutyPayment(recordValues, activeShift, activeWorker)
+        if (editingRecord) {
+          recordValues.Amount = Number(values.Amount)
+          for (const amountField of ['amount', 'totalAmount', 'Total Amount', 'total', 'Total']) {
+            if (amountField in editingRecord) recordValues[amountField] = Number(values.Amount)
+          }
+          await updateRecord(collectionName, editingRecord.id, recordValues)
+        } else {
+          await saveWorkerDutyPayment(recordValues, activeShift, activeWorker)
+        }
       } else if (editingRecord) {
         await updateRecord(collectionName, editingRecord.id, recordValues)
       } else {
@@ -1389,14 +1407,21 @@ function GenericModule({ title, collectionName, fields, role, activeWorker }: {
     }
   }
 
-  const removeOilSale = async (record: FirestoreRecord) => {
-    const name = String(record['Oil Name'] ?? record.itemName ?? 'this oil entry')
+  const removeSavedRecord = async (record: FirestoreRecord) => {
+    const name = String(
+      record['Oil Name'] ?? record['Product Name'] ?? record.Category
+      ?? record['Person Name'] ?? record.itemName ?? 'this entry'
+    )
     if (!window.confirm(`Delete ${name}?`)) return
     setError('')
     setSuccess('')
     try {
       if (!db) throw new Error('Firebase is not configured')
       await deleteDoc(doc(db, collectionName, record.id))
+      if (editingRecord?.id === record.id) {
+        setEditingRecord(null)
+        setOpen(false)
+      }
       setRecords(await fetchRecords())
       setSuccess(`${name} deleted.`)
     } catch (e: unknown) {
@@ -1404,13 +1429,34 @@ function GenericModule({ title, collectionName, fields, role, activeWorker }: {
     }
   }
 
-  const editOilSale = (record: FirestoreRecord) => {
+  const editSavedRecord = (record: FirestoreRecord) => {
+    const personName = String(record['Person Name'] ?? record.personName ?? '')
+    const productName = String(record['Product Name'] ?? record.itemName ?? '')
     setEditingRecord(record)
-    setValues({
-      'Oil Name': String(record['Oil Name'] ?? record.itemName ?? ''),
-      'Number of Bottles Sold': String(record['Number of Bottles Sold'] ?? record['Quantity Sold'] ?? ''),
-      'Price per Bottle': String(record['Price per Bottle'] ?? record['Price Per Litre'] ?? record.price ?? '')
-    })
+    if (collectionName === 'oil_sales') {
+      setValues({
+        'Oil Name': String(record['Oil Name'] ?? record.itemName ?? ''),
+        'Number of Bottles Sold': String(record['Number of Bottles Sold'] ?? record['Quantity Sold'] ?? ''),
+        'Price per Bottle': String(record['Price per Bottle'] ?? record['Price Per Litre'] ?? record.price ?? '')
+      })
+    } else if (collectionName === 'distilled_water_sales') {
+      setValues({
+        'Product Name': productName,
+        'Number of Bottles Sold': String(record['Number of Bottles Sold'] ?? record['Number of Bottles'] ?? ''),
+        'Bottle Price': String(record['Bottle Price'] ?? record.price ?? '')
+      })
+    } else if (collectionName === 'duty_payments') {
+      setValues({
+        'Person Name': personName,
+        Amount: String(record.Amount ?? record.amount ?? record.totalAmount ?? record['Total Amount'] ?? '')
+      })
+      setCustomDutyName(!defaultDutyPaymentNames.some((name) => name === personName))
+    } else {
+      setValues({
+        Category: String(record.Category ?? record.category ?? ''),
+        Amount: String(record.Amount ?? record.amount ?? record.totalAmount ?? record['Total Amount'] ?? '')
+      })
+    }
     setError('')
     setSuccess('')
     setOpen(true)
@@ -1430,7 +1476,7 @@ function GenericModule({ title, collectionName, fields, role, activeWorker }: {
       }} disabled={role === 'WORKER' && (!activeShift || shiftLoading)}>+ Add New</button></div>
       {shiftError && <div className="error">{shiftError}</div>}
       {open && <form className="form-card" onSubmit={save}>
-        {editingRecord && collectionName === 'oil_sales' && <h2>Update Oil Sales Entry</h2>}
+        {editingRecord && <h2>Update {title} Entry</h2>}
         {collectionName === 'duty_payments' && role === 'WORKER' && <>
           <div className="duty-payment-name-section">
             <span className="duty-payment-name-label">Person Name</span>
@@ -1489,7 +1535,7 @@ function GenericModule({ title, collectionName, fields, role, activeWorker }: {
           setEditingRecord(null)
         }}>Cancel</button>
           <button className="primary" disabled={collectionName === 'duty_payments' && role === 'WORKER' && !String(values['Person Name'] ?? '').trim()}>
-            {editingRecord && collectionName === 'oil_sales' ? 'Update Entry' : 'Save'}
+            {editingRecord ? 'Update' : 'Save'}
           </button>
         </div>
       </form>}
@@ -1502,13 +1548,19 @@ function GenericModule({ title, collectionName, fields, role, activeWorker }: {
           {collectionName === 'oil_sales' && <div><small>Total Amount</small><strong>₹{String(record['Total Amount'] ?? '0')}</strong></div>}
           {collectionName === 'distilled_water_sales' && <div><small>Total Amount</small><strong>₹{String(record['Total Amount'] ?? '0')}</strong></div>}
           {Boolean(record.workerName) && <div><small>Worker</small><strong>{String(record.workerName)} · {String(record.workerId ?? '—')}</strong></div>}
-          {collectionName === 'oil_sales' && role === 'WORKER' && <div className="record-actions">
-            <button type="button" className="secondary compact" onClick={() => editOilSale(record)}><Pencil size={16} /> Edit</button>
-            <button type="button" className="secondary compact danger-action" onClick={() => { void removeOilSale(record) }}><Trash2 size={16} /> Delete</button>
+          {role === 'WORKER' && ['oil_sales', 'expenses', 'duty_payments', 'distilled_water_sales'].includes(collectionName) && <div className="record-actions">
+            <button type="button" className="secondary compact" onClick={() => editSavedRecord(record)}><Pencil size={16} /> Edit</button>
+            <button type="button" className="secondary compact danger-action" onClick={() => { void removeSavedRecord(record) }}><Trash2 size={16} /> Delete</button>
           </div>}
         </article>)}</div>}
-      {collectionName === 'oil_sales' && records.length > 0 && <div className="oil-sales-summary">
-        <span>Total Oil Sales</span><strong>₹{formatShiftAmount(records.reduce((total, record) => total + recordAmount(record), 0))}</strong>
+      {role === 'WORKER' && records.length > 0
+        && ['oil_sales', 'expenses', 'duty_payments', 'distilled_water_sales'].includes(collectionName)
+        && <div className="oil-sales-summary">
+        <span>{collectionName === 'expenses' ? 'Total Expenses'
+          : collectionName === 'duty_payments' ? 'Total Duty Payment'
+            : collectionName === 'distilled_water_sales' ? 'Total Water Sales'
+              : 'Total Oil Sales'}</span>
+        <strong>₹{formatShiftAmount(records.reduce((total, record) => total + recordAmount(record), 0))}</strong>
       </div>}
     </section>
   )
@@ -1901,9 +1953,11 @@ function formatTankerLitres(value: number) {
   return new Intl.NumberFormat('en-IN', { maximumFractionDigits: 3 }).format(value)
 }
 
-function TankerVehicleBreakdown({ entries, emptyMessage = 'No account deliveries recorded.' }: {
+function TankerVehicleBreakdown({ entries, emptyMessage = 'No account deliveries recorded.', onEdit, onDelete }: {
   entries: FirestoreRecord[]
   emptyMessage?: string
+  onEdit?: (entry: FirestoreRecord) => void
+  onDelete?: (entry: FirestoreRecord) => void
 }) {
   const vehicles = groupTankerEntries(entries)
   const totalLitres = entries.reduce((sum, record) => sum + recordNumber(record, 'litres', 'Litres'), 0)
@@ -1929,6 +1983,10 @@ function TankerVehicleBreakdown({ entries, emptyMessage = 'No account deliveries
                   <small>{recordDateLabel(record, 'createdAt', 'timestamp')}</small>
                 </div>
                 <strong>₹{recordAmount(record).toFixed(2)}</strong>
+                {(onEdit || onDelete) && <div className="tanker-entry-actions">
+                  {onEdit && <button type="button" className="secondary compact" onClick={() => onEdit(record)}><Pencil size={16} /> Edit</button>}
+                  {onDelete && <button type="button" className="secondary compact danger-action" onClick={() => onDelete(record)}><Trash2 size={16} /> Delete</button>}
+                </div>}
               </li>)}
             </ol>
             <footer className="tanker-vehicle-footer">
@@ -4184,6 +4242,9 @@ function TankerEntry({ role, activeWorker }: { role: Role; activeWorker: ActiveW
   const [lorryName, setLorryName] = useState('')
   const [fuelType, setFuelType] = useState<FuelType>('Diesel')
   const [litresValue, setLitresValue] = useState('')
+  const [editingEntry, setEditingEntry] = useState<FirestoreRecord | null>(null)
+  const [editRateValue, setEditRateValue] = useState('')
+  const [editAmountValue, setEditAmountValue] = useState('')
   const [lorries, setLorries] = useState<FirestoreRecord[]>([])
   const [entries, setEntries] = useState<FirestoreRecord[]>([])
   const [saving, setSaving] = useState(false)
@@ -4194,9 +4255,10 @@ function TankerEntry({ role, activeWorker }: { role: Role; activeWorker: ActiveW
   const { shift: activeShift, loading: shiftLoading, error: shiftError } = useCurrentWorkerShift(role === 'WORKER' ? activeWorker : null)
   const shiftPrices = pricesForShift(activeShift, prices)
   const price = shiftPrices[fuelType] !== undefined ? String(shiftPrices[fuelType]) : ''
-  const numericPrice = Number(price)
+  const effectivePrice = editingEntry ? editRateValue : price
+  const numericPrice = Number(effectivePrice)
   const numericLitres = Number(litresValue)
-  const totalAmount = rupees(numericPrice * numericLitres)
+  const totalAmount = editingEntry ? Number(editAmountValue) : rupees(numericPrice * numericLitres)
 
   const fetchLorries = useCallback(() => listRecords('company_lorries'), [])
 
@@ -4251,27 +4313,70 @@ function TankerEntry({ role, activeWorker }: { role: Role; activeWorker: ActiveW
     try {
       if (role === 'WORKER' && !activeShift) throw new Error('Start a new shift before adding account entries')
       if (role === 'WORKER' && !activeWorker?.workerId) throw new Error('The selected worker profile is unavailable')
-      if (!lorryId || !lorryName) throw new Error('Select an account')
-      if (!price.trim() || !Number.isFinite(numericPrice) || numericPrice < 0) throw new Error('Enter a valid price per litre')
+      if (!(editingEntry?.lorryId ?? lorryId) || !(editingEntry?.lorryName ?? lorryName)) throw new Error('Select an account')
+      if (!effectivePrice.trim() || !Number.isFinite(numericPrice) || numericPrice < 0) throw new Error('Enter a valid price per litre')
       if (!Number.isFinite(numericLitres) || numericLitres <= 0) throw new Error('Enter a valid number of litres')
-      await createRecord('tanker_entries', {
-        lorryId,
-        lorryName,
+      if (!Number.isFinite(totalAmount) || totalAmount < 0) throw new Error('Enter a valid total amount')
+      const entryValues = {
+        lorryId: editingEntry?.lorryId ?? lorryId,
+        lorryName: editingEntry?.lorryName ?? lorryName,
         fuelType,
-        ratePerLitre: numericPrice,
-        fuelPriceSnapshot: { ...shiftPrices },
+        ratePerLitre: editingEntry && numericLitres > 0 ? totalAmount / numericLitres : numericPrice,
+        fuelPriceSnapshot: { ...shiftPrices, [fuelType]: numericPrice },
         litres: numericLitres,
-        totalAmount,
+        totalAmount: rupees(totalAmount),
         timestamp: serverTimestamp(),
         status: 'active',
         ...(activeShift ? { shiftId: activeShift.id } : {}),
         ...activeWorkerIdentity(role, activeWorker),
         workerName: activeWorker?.name ?? '',
         workerId: activeWorker?.workerId ?? ''
-      })
+      }
+      if (editingEntry) await updateRecord('tanker_entries', editingEntry.id, entryValues)
+      else await createRecord('tanker_entries', entryValues)
       setLitresValue('')
+      setEditingEntry(null)
+      setEditRateValue('')
+      setEditAmountValue('')
       setEntries(await fetchEntries())
-      setSuccess('Saved successfully!')
+      setSuccess(editingEntry ? 'Account entry updated successfully!' : 'Saved successfully!')
+    } catch (e: unknown) {
+      setError(errorMessage(e))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const beginEditEntry = (record: FirestoreRecord) => {
+    const savedFuelType = fuelTypeFromValue(String(record.fuelType ?? ''))
+    setEditingEntry(record)
+    setLorryId(String(record.lorryId ?? ''))
+    setLorryName(String(record.lorryName ?? ''))
+    setFuelType(savedFuelType ?? 'Diesel')
+    setLitresValue(String(recordNumber(record, 'litres', 'Litres')))
+    setEditRateValue(String(recordNumber(record, 'ratePerLitre', 'fuelPrice')))
+    setEditAmountValue(String(recordAmount(record)))
+    setError('')
+    setSuccess('')
+  }
+
+  const deleteEntry = async (record: FirestoreRecord) => {
+    const account = String(record.lorryName ?? 'this account')
+    if (!window.confirm(`Delete this ${formatTankerLitres(recordNumber(record, 'litres', 'Litres'))} L entry for ${account}?`)) return
+    setSaving(true)
+    setError('')
+    setSuccess('')
+    try {
+      if (!db) throw new Error('Firebase is not configured')
+      await deleteDoc(doc(db, 'tanker_entries', record.id))
+      if (editingEntry?.id === record.id) {
+        setEditingEntry(null)
+        setLitresValue('')
+        setEditRateValue('')
+        setEditAmountValue('')
+      }
+      setEntries(await fetchEntries())
+      setSuccess('Account entry deleted.')
     } catch (e: unknown) {
       setError(errorMessage(e))
     } finally {
@@ -4292,7 +4397,8 @@ function TankerEntry({ role, activeWorker }: { role: Role; activeWorker: ActiveW
           {lorries.map((record) => {
             const name = String(record.lorryName ?? record.name ?? '')
             const selected = lorryId === record.id
-            return <button type="button" className={`lorry-card${selected ? ' active' : ''}`} key={record.id} aria-pressed={selected} onClick={() => {
+            return <button type="button" className={`lorry-card${selected ? ' active' : ''}`} key={record.id} aria-pressed={selected}
+              disabled={Boolean(editingEntry)} onClick={() => {
               setLorryId(record.id)
               setLorryName(name)
             }}>
@@ -4306,21 +4412,59 @@ function TankerEntry({ role, activeWorker }: { role: Role; activeWorker: ActiveW
         <label>Selected Account<input readOnly required value={lorryName} placeholder="Select an account above" /></label>
         <label>Fuel Type<select value={fuelType} onChange={(e) => {
           const selectedFuelType = fuelTypeFromValue(e.target.value)
-          if (selectedFuelType) setFuelType(selectedFuelType)
+          if (selectedFuelType) {
+            setFuelType(selectedFuelType)
+            if (editingEntry) {
+              const nextRate = shiftPrices[selectedFuelType] ?? numericPrice
+              setEditRateValue(String(nextRate))
+              setEditAmountValue(String(rupees(nextRate * numericLitres)))
+            }
+          }
         }}>{fuelTypes.map((type) => <option key={type}>{type}</option>)}</select></label>
-        <label>Current Price Per Litre<input type="number" min="0" step="0.01" value={price} readOnly placeholder="Set in Fuel Prices" /></label>
-        <label>Litres<input type="number" min="0.001" step="0.001" value={litresValue} onChange={(e) => setLitresValue(e.target.value)} placeholder="Enter litres filled" /></label>
+        <label>{editingEntry ? 'Rate Per Litre' : 'Current Price Per Litre'}<input type="number" min="0" step="0.01"
+          value={effectivePrice} readOnly={!editingEntry} placeholder="Set in Fuel Prices"
+          onChange={(event) => {
+            setEditRateValue(event.target.value)
+            const rate = Number(event.target.value)
+            if (Number.isFinite(rate)) setEditAmountValue(String(rupees(rate * numericLitres)))
+          }} /></label>
+        <label>Litres<input type="number" min="0.001" step="0.001" value={litresValue}
+          onChange={(event) => {
+            setLitresValue(event.target.value)
+            if (editingEntry) {
+              const nextLitres = Number(event.target.value)
+              if (Number.isFinite(nextLitres)) setEditAmountValue(String(rupees(nextLitres * numericPrice)))
+            }
+          }} placeholder="Enter litres filled" /></label>
+        {editingEntry && <label>Total Amount<input type="number" min="0" step="0.01" value={editAmountValue}
+          onChange={(event) => {
+            setEditAmountValue(event.target.value)
+            const amount = Number(event.target.value)
+            if (Number.isFinite(amount) && numericLitres > 0) setEditRateValue(String(amount / numericLitres))
+          }} /></label>}
         <div className="calculation"><div><span>Total Amount</span><strong>₹{Number.isFinite(totalAmount) ? totalAmount.toFixed(2) : '0.00'}</strong></div></div>
         {priceError && <div className="error">{priceError}</div>}
         {shiftError && <div className="error">{shiftError}</div>}
         {error && <div className="error">{error}</div>}
         {success && <div className="success">{success}</div>}
-        <button className="primary" disabled={saving || (role === 'WORKER' && (!activeShift || shiftLoading)) || !lorryName || !price.trim() || !litresValue || !Number.isFinite(numericPrice) || numericPrice < 0 || !Number.isFinite(numericLitres) || numericLitres <= 0}>{saving ? 'Saving…' : 'Save Account Entry'}</button>
+        <div className="form-actions">
+          {editingEntry && <button type="button" className="secondary" disabled={saving} onClick={() => {
+            setEditingEntry(null)
+            setLitresValue('')
+            setEditRateValue('')
+            setEditAmountValue('')
+          }}>Cancel</button>}
+          <button className="primary" disabled={saving || (role === 'WORKER' && (!activeShift || shiftLoading)) || !lorryName || !effectivePrice.trim() || !litresValue || !Number.isFinite(numericPrice) || numericPrice < 0 || !Number.isFinite(numericLitres) || numericLitres <= 0 || !Number.isFinite(totalAmount) || totalAmount < 0}>
+            {saving ? 'Saving…' : editingEntry ? 'Update Entry' : 'Save Account Entry'}
+          </button>
+        </div>
       </form>
       <section className="panel">
         <h2>Current Shift Account Entries</h2>
         {loading ? <div className="empty compact-empty"><div className="spinner" />Loading entries…</div> :
-          <TankerVehicleBreakdown entries={entries} emptyMessage="No account entries yet for this shift." />}
+          <TankerVehicleBreakdown entries={entries} emptyMessage="No account entries yet for this shift."
+            onEdit={role === 'WORKER' ? beginEditEntry : undefined}
+            onDelete={role === 'WORKER' ? (record) => { void deleteEntry(record) } : undefined} />}
       </section>
     </section>
   )
