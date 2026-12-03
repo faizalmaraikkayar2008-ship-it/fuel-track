@@ -11,7 +11,7 @@ import {
   signInWithEmailAndPassword, signOut as signOutFirebase, updatePassword
 } from 'firebase/auth'
 import type { User, UserCredential } from 'firebase/auth'
-import { collection, deleteDoc, doc, getDoc, getDocs, onSnapshot, query, runTransaction, serverTimestamp, setDoc, updateDoc, where, writeBatch } from 'firebase/firestore'
+import { collection, deleteDoc, doc, getDoc, getDocs, onSnapshot, query, runTransaction, serverTimestamp, setDoc, where, writeBatch } from 'firebase/firestore'
 import { getToken } from 'firebase/messaging'
 import MiniaturePetrolBunk from './MiniaturePetrolBunk'
 import {
@@ -308,16 +308,26 @@ function removePumpDraft(workerId: string, shiftId: string) {
 }
 
 function paytmDraftStorageKey(workerId: string) {
+  return `fueltrack_paytm_draft_${workerId}`
+}
+
+function legacyPaytmDraftStorageKey(workerId: string) {
   return `fueltrack_paytm_active_${workerId}`
 }
 
 function removePaytmDraft(workerId: string) {
   try {
     localStorage.removeItem(paytmDraftStorageKey(workerId))
+    localStorage.removeItem(legacyPaytmDraftStorageKey(workerId))
     return ''
   } catch (error: unknown) {
     return errorMessage(error)
   }
+}
+
+function safePaytmAmount(value: unknown) {
+  const amount = Number(value)
+  return Number.isFinite(amount) ? Math.max(0, amount) : 0
 }
 
 type PaytmDraft = {
@@ -332,45 +342,59 @@ type PaytmDraft = {
 function parsePaytmDraft(value: unknown, workerId: string, shiftId: string): PaytmDraft | null {
   if (typeof value !== 'object' || value === null) return null
   const draft = value as Record<string, unknown>
-  const nightPaytm = Number(draft.nightPaytm)
-  const dutyPaytm = Number(draft.dutyPaytm ?? draft.yesterdayPaytm)
-  const todayPaytm = Number(draft.todayPaytm)
+  const nightPaytm = safePaytmAmount(draft?.nightPaytm)
+  const dutyPaytm = safePaytmAmount(draft?.dutyPaytm ?? draft?.yesterdayPaytm)
+  const todayPaytm = safePaytmAmount(draft?.todayPaytm ?? draft?.todaysPaytm)
   const updatedAt = Number(draft.updatedAt ?? draft.paytmDraftUpdatedAt)
-  if (draft.workerId !== workerId || draft.shiftId !== shiftId
-    || ![nightPaytm, dutyPaytm, todayPaytm, updatedAt].every(Number.isFinite)) return null
+  if (draft.workerId !== workerId || draft.shiftId !== shiftId || !Number.isFinite(updatedAt)) return null
   return {
     workerId,
     shiftId,
-    nightPaytm: Math.max(0, nightPaytm),
-    dutyPaytm: Math.max(0, dutyPaytm),
-    todayPaytm: Math.max(0, todayPaytm),
+    nightPaytm,
+    dutyPaytm,
+    todayPaytm,
     updatedAt
   }
 }
 
 function paytmDraftFromShift(shift: FirestoreRecord, workerId: string): PaytmDraft | null {
-  if (!Object.prototype.hasOwnProperty.call(shift, 'paytmDraftUpdatedAt')) return null
+  const hasPaytmValues = [
+    'nightPaytm', 'dutyPaytm', 'yesterdayPaytm', 'todayPaytm', 'todaysPaytm', 'paytmDraftUpdatedAt'
+  ].some((key) => Object.prototype.hasOwnProperty.call(shift, key))
+  if (!hasPaytmValues) return null
+  const updatedAt = timestampValue(shift?.paytmDraftUpdatedAt ?? shift?.updatedAt)
   return parsePaytmDraft({
-    workerId: shift.workerId,
-    shiftId: shift.id,
-    nightPaytm: shift.nightPaytm,
-    dutyPaytm: shift.dutyPaytm,
-    todayPaytm: shift.todayPaytm,
-    updatedAt: shift.paytmDraftUpdatedAt
-  }, workerId, shift.id)
+    workerId: shift?.workerId,
+    shiftId: shift?.id,
+    nightPaytm: shift?.nightPaytm ?? 0,
+    dutyPaytm: shift?.dutyPaytm ?? shift?.yesterdayPaytm ?? 0,
+    todayPaytm: shift?.todayPaytm ?? shift?.todaysPaytm ?? 0,
+    updatedAt
+  }, workerId, shift?.id ?? '')
 }
 
-function paytmDraftFields(draft: PaytmDraft) {
-  const normalPaytm = rupees(draft.nightPaytm - draft.dutyPaytm)
+function paytmDraftFields(draft?: PaytmDraft | null) {
+  const nightPaytm = safePaytmAmount(draft?.nightPaytm)
+  const yesterdayPaytm = safePaytmAmount(draft?.dutyPaytm)
+  const todaysPaytm = safePaytmAmount(draft?.todayPaytm)
+  const normalPaytm = rupees(nightPaytm - yesterdayPaytm)
   return {
-    nightPaytm: draft.nightPaytm,
-    dutyPaytm: draft.dutyPaytm,
-    yesterdayPaytm: draft.dutyPaytm,
+    nightPaytm,
+    dutyPaytm: yesterdayPaytm,
+    yesterdayPaytm,
+    todaysPaytm,
+    todayPaytm: todaysPaytm,
     normalPaytm,
-    todayPaytm: draft.todayPaytm,
-    totalPaytm: rupees(normalPaytm + draft.todayPaytm),
-    paytmDraftUpdatedAt: draft.updatedAt
+    totalPaytm: rupees(normalPaytm + todaysPaytm),
+    paytmDraftUpdatedAt: draft?.updatedAt ?? Date.now()
   }
+}
+
+function storePaytmDraft(workerId: string, draft: PaytmDraft) {
+  localStorage.setItem(paytmDraftStorageKey(workerId), JSON.stringify({
+    ...draft,
+    ...paytmDraftFields(draft)
+  }))
 }
 
 async function findInProgressShift(workerId: string) {
@@ -385,10 +409,10 @@ async function savePaytmDraftToShift(worker: ActiveWorker, shift: FirestoreRecor
   if (draft.workerId !== worker.workerId || draft.shiftId !== shift.id) {
     throw new Error('The Paytm draft does not match the active worker shift.')
   }
-  await updateDoc(doc(db, 'shifts', shift.id), {
+  await setDoc(doc(db, 'shifts', shift.id), {
     ...paytmDraftFields(draft),
     updatedAt: serverTimestamp()
-  })
+  }, { merge: true })
 }
 
 async function saveWorkerPaytmRecord(worker: ActiveWorker, shift: FirestoreRecord, draft: PaytmDraft) {
@@ -413,12 +437,16 @@ async function saveWorkerPaytmRecord(worker: ActiveWorker, shift: FirestoreRecor
 
 async function flushPaytmDraftToFirestore(worker: ActiveWorker, shift: FirestoreRecord) {
   if (!db) throw new Error('Firebase is not configured')
-  const raw = localStorage.getItem(paytmDraftStorageKey(worker.workerId))
-  let localDraft: PaytmDraft | null = null
-  if (raw) {
-    localDraft = parsePaytmDraft(JSON.parse(raw) as unknown, worker.workerId, shift.id)
-    if (!localDraft) throw new Error('The saved Paytm draft is invalid and could not be submitted.')
-  }
+  const localDrafts = [
+    paytmDraftStorageKey(worker.workerId),
+    legacyPaytmDraftStorageKey(worker.workerId)
+  ].flatMap((key) => {
+    const raw = localStorage.getItem(key)
+    if (!raw) return []
+    const draft = parsePaytmDraft(JSON.parse(raw) as unknown, worker.workerId, shift.id)
+    return draft ? [draft] : []
+  })
+  const localDraft = localDrafts.sort((a, b) => b.updatedAt - a.updatedAt)[0] ?? null
   const snapshot = await getDoc(doc(db, 'shifts', shift.id))
   if (!snapshot.exists()) throw new Error('The active shift could not be found before submission.')
   const currentShift = { id: snapshot.id, ...snapshot.data() } as FirestoreRecord
@@ -1475,9 +1503,9 @@ function timestampValue(value: unknown) {
   return 0
 }
 
-function recordNumber(record: Record<string, unknown>, ...keys: string[]) {
+function recordNumber(record: Record<string, unknown> | null | undefined, ...keys: string[]) {
   for (const key of keys) {
-    const value = record[key]
+    const value = record?.[key]
     if (value !== undefined && value !== null && value !== '') {
       const number = Number(value)
       if (Number.isFinite(number)) return number
@@ -3952,6 +3980,7 @@ function WorkerPayment({ activeWorker }: { activeWorker: ActiveWorker | null }) 
   useEffect(() => {
     let active = true
     setPaytmDraftReady(false)
+    setError('')
     setNightPaytm(0)
     setDutyPaytm(0)
     setTodayPaytm(0)
@@ -3973,8 +4002,16 @@ function WorkerPayment({ activeWorker }: { activeWorker: ActiveWorker | null }) 
         : null
       let localDraft: PaytmDraft | null = null
       try {
-        const rawDraft = localStorage.getItem(paytmDraftStorageKey(activeWorker.workerId))
-        if (rawDraft) localDraft = parsePaytmDraft(JSON.parse(rawDraft) as unknown, activeWorker.workerId, activeShift.id)
+        const storedDrafts = [
+          paytmDraftStorageKey(activeWorker.workerId),
+          legacyPaytmDraftStorageKey(activeWorker.workerId)
+        ].flatMap((key) => {
+          const rawDraft = localStorage.getItem(key)
+          if (!rawDraft) return []
+          const parsed = parsePaytmDraft(JSON.parse(rawDraft) as unknown, activeWorker.workerId, activeShift.id)
+          return parsed ? [parsed] : []
+        })
+        localDraft = storedDrafts.sort((a, b) => b.updatedAt - a.updatedAt)[0] ?? null
       } catch (draftError: unknown) {
         setError(`Could not restore local Paytm draft: ${errorMessage(draftError)}`)
       }
@@ -4002,13 +4039,13 @@ function WorkerPayment({ activeWorker }: { activeWorker: ActiveWorker | null }) 
     const draft: PaytmDraft = {
       workerId: activeWorker.workerId,
       shiftId: activeShift.id,
-      nightPaytm,
-      dutyPaytm,
-      todayPaytm,
+      nightPaytm: safePaytmAmount(nightPaytm),
+      dutyPaytm: safePaytmAmount(dutyPaytm),
+      todayPaytm: safePaytmAmount(todayPaytm),
       updatedAt: Date.now()
     }
     try {
-      localStorage.setItem(paytmDraftStorageKey(activeWorker.workerId), JSON.stringify(draft))
+      storePaytmDraft(activeWorker.workerId, draft)
     } catch (draftError: unknown) {
       setError(`Could not save local Paytm draft: ${errorMessage(draftError)}`)
     }
@@ -4017,7 +4054,7 @@ function WorkerPayment({ activeWorker }: { activeWorker: ActiveWorker | null }) 
       void savePaytmDraftToShift(activeWorker, activeShift, draft).catch((saveError: unknown) => {
         setError(`Could not autosave Paytm details: ${errorMessage(saveError)}`)
       })
-    }, 400)
+    }, 300)
     return () => {
       if (autosaveTimer.current) clearTimeout(autosaveTimer.current)
     }
@@ -4039,13 +4076,13 @@ function WorkerPayment({ activeWorker }: { activeWorker: ActiveWorker | null }) 
       const draft: PaytmDraft = {
         workerId: activeWorker.workerId,
         shiftId: activeShift.id,
-        nightPaytm,
-        dutyPaytm,
-        todayPaytm,
+        nightPaytm: safePaytmAmount(nightPaytm),
+        dutyPaytm: safePaytmAmount(dutyPaytm),
+        todayPaytm: safePaytmAmount(todayPaytm),
         updatedAt: Date.now()
       }
       if (autosaveTimer.current) clearTimeout(autosaveTimer.current)
-      localStorage.setItem(paytmDraftStorageKey(activeWorker.workerId), JSON.stringify(draft))
+      storePaytmDraft(activeWorker.workerId, draft)
       await savePaytmDraftToShift(activeWorker, activeShift, draft)
       await saveWorkerPaytmRecord(activeWorker, activeShift, draft)
       setSuccess('Paytm details saved successfully.')
