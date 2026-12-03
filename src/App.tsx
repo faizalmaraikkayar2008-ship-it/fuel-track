@@ -2331,19 +2331,24 @@ function shiftSettlement(report: ShiftReportSnapshot) {
   const totalFuelSales = rupees(report.totals.pumpSales)
   const totalOilSales = rupees(report.totals.oilSales)
   const totalWaterSales = rupees(report.totals.waterSales)
+  const totalAccountCredit = rupees(report.totals.tankerAmount)
   const totalPaytm = report.paymentRecords.length
     ? paytmSummary(report.paymentRecords).totalPaytm
     : report.totals.paytmCollection
   const totalExpenses = rupees(report.totals.expenses)
   const totalDutyPayment = rupees(report.totals.dutyPayments)
   const totalSales = rupees(totalFuelSales + totalOilSales + totalWaterSales)
-  const finalNetSales = rupees(totalSales - (totalPaytm + totalExpenses + totalDutyPayment))
+  const finalNetSales = rupees(
+    totalSales -
+    (totalAccountCredit + totalPaytm + totalExpenses + totalDutyPayment)
+  )
   const paytmCollected = totalPaytm
   const collected = rupees(report.totals.cashCollection + paytmCollected)
   const difference = rupees(collected - finalNetSales)
   return {
     totalFuelSales,
     totalSales,
+    totalAccountCredit,
     finalNetSales,
     totalPaytm,
     totalExpenses,
@@ -2746,6 +2751,7 @@ async function exportShiftPdf(report: ShiftReportSnapshot, details: {
   write(`Total Oil & Lubricant Sales | INR ${formatShiftAmount(report.totals.oilSales)}`)
   write(`Total Distilled Water Sales | INR ${formatShiftAmount(report.totals.waterSales)}`)
   write(`TOTAL SALES | INR ${formatShiftAmount(settlement.totalSales)}`, true)
+  write(`Less: Account Credit | - INR ${formatShiftAmount(settlement.totalAccountCredit)}`)
   write(`Less: Total Paytm | - INR ${formatShiftAmount(settlement.totalPaytm)}`)
   write(`Less: Expenses | - INR ${formatShiftAmount(settlement.totalExpenses)}`)
   write(`Less: Duty Payment | - INR ${formatShiftAmount(settlement.totalDutyPayment)}`)
@@ -2918,6 +2924,7 @@ function ShiftReportReceipt({ report, workerName, workerId, shiftId, shiftDate, 
           <div><span>Total Oil &amp; Lubricant Sales</span><strong>₹{formatShiftAmount(report.totals.oilSales)}</strong></div>
           <div><span>Total Distilled Water Sales</span><strong>₹{formatShiftAmount(report.totals.waterSales)}</strong></div>
           <div className="receipt-calc-total"><span>TOTAL SALES</span><strong>₹{formatShiftAmount(settlement.totalSales)}</strong></div>
+          <div><span>Less: Account Credit</span><strong>- ₹{formatShiftAmount(settlement.totalAccountCredit)}</strong></div>
           <div><span>Less: Total Paytm</span><strong>- ₹{formatShiftAmount(settlement.totalPaytm)}</strong></div>
           <div><span>Less: Expenses</span><strong>- ₹{formatShiftAmount(settlement.totalExpenses)}</strong></div>
           <div><span>Less: Duty Payment</span><strong>- ₹{formatShiftAmount(settlement.totalDutyPayment)}</strong></div>
