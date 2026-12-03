@@ -2329,26 +2329,25 @@ function shiftPumpSummaries(report: ShiftReportSnapshot): ShiftPumpSummary[] {
 
 function shiftSettlement(report: ShiftReportSnapshot) {
   const totalFuelSales = rupees(report.totals.pumpSales)
-  const totalAccountCredit = rupees(report.totals.tankerAmount)
   const totalOilSales = rupees(report.totals.oilSales)
   const totalWaterSales = rupees(report.totals.waterSales)
   const totalPaytm = report.paymentRecords.length
     ? paytmSummary(report.paymentRecords).totalPaytm
     : report.totals.paytmCollection
-  const finalNetSales = rupees(
-    totalFuelSales -
-    (totalAccountCredit + totalOilSales + totalWaterSales + totalPaytm)
-  )
+  const totalExpenses = rupees(report.totals.expenses)
+  const totalDutyPayment = rupees(report.totals.dutyPayments)
+  const totalSales = rupees(totalFuelSales + totalOilSales + totalWaterSales)
+  const finalNetSales = rupees(totalSales - (totalPaytm + totalExpenses + totalDutyPayment))
   const paytmCollected = totalPaytm
   const collected = rupees(report.totals.cashCollection + paytmCollected)
   const difference = rupees(collected - finalNetSales)
   return {
     totalFuelSales,
-    totalAccountCredit,
-    totalOilSales,
-    totalWaterSales,
+    totalSales,
     finalNetSales,
     totalPaytm,
+    totalExpenses,
+    totalDutyPayment,
     paytmCollected,
     collected,
     difference,
@@ -2746,11 +2745,10 @@ async function exportShiftPdf(report: ShiftReportSnapshot, details: {
   write(`Total Fuel Sales | INR ${formatShiftAmount(report.totals.pumpSales)}`)
   write(`Total Oil & Lubricant Sales | INR ${formatShiftAmount(report.totals.oilSales)}`)
   write(`Total Distilled Water Sales | INR ${formatShiftAmount(report.totals.waterSales)}`)
-  write(`TOTAL FUEL SALES | INR ${formatShiftAmount(settlement.totalFuelSales)}`, true)
-  write(`Less: Account Credit | - INR ${formatShiftAmount(settlement.totalAccountCredit)}`)
-  write(`Less: Total Oil & Lubricant Sales | - INR ${formatShiftAmount(settlement.totalOilSales)}`)
-  write(`Less: Total Distilled Water Sales | - INR ${formatShiftAmount(settlement.totalWaterSales)}`)
+  write(`TOTAL SALES | INR ${formatShiftAmount(settlement.totalSales)}`, true)
   write(`Less: Total Paytm | - INR ${formatShiftAmount(settlement.totalPaytm)}`)
+  write(`Less: Expenses | - INR ${formatShiftAmount(settlement.totalExpenses)}`)
+  write(`Less: Duty Payment | - INR ${formatShiftAmount(settlement.totalDutyPayment)}`)
   write(`FINAL NET SALES | INR ${formatShiftAmount(settlement.finalNetSales)}`, true)
   pdf.save(`FuelTrack-shift-${details.shiftId}.pdf`)
 }
@@ -2919,11 +2917,10 @@ function ShiftReportReceipt({ report, workerName, workerId, shiftId, shiftDate, 
           <div><span>Total Fuel Sales</span><strong>₹{formatShiftAmount(report.totals.pumpSales)}</strong></div>
           <div><span>Total Oil &amp; Lubricant Sales</span><strong>₹{formatShiftAmount(report.totals.oilSales)}</strong></div>
           <div><span>Total Distilled Water Sales</span><strong>₹{formatShiftAmount(report.totals.waterSales)}</strong></div>
-          <div className="receipt-calc-total"><span>TOTAL FUEL SALES</span><strong>₹{formatShiftAmount(settlement.totalFuelSales)}</strong></div>
-          <div><span>Less: Account Credit</span><strong>- ₹{formatShiftAmount(settlement.totalAccountCredit)}</strong></div>
-          <div><span>Less: Oil Sales</span><strong>- ₹{formatShiftAmount(settlement.totalOilSales)}</strong></div>
-          <div><span>Less: Distilled Water Sales</span><strong>- ₹{formatShiftAmount(settlement.totalWaterSales)}</strong></div>
+          <div className="receipt-calc-total"><span>TOTAL SALES</span><strong>₹{formatShiftAmount(settlement.totalSales)}</strong></div>
           <div><span>Less: Total Paytm</span><strong>- ₹{formatShiftAmount(settlement.totalPaytm)}</strong></div>
+          <div><span>Less: Expenses</span><strong>- ₹{formatShiftAmount(settlement.totalExpenses)}</strong></div>
+          <div><span>Less: Duty Payment</span><strong>- ₹{formatShiftAmount(settlement.totalDutyPayment)}</strong></div>
           <div className="receipt-final-net"><span>FINAL NET SALES</span><strong>₹{formatShiftAmount(settlement.finalNetSales)}</strong></div>
         </section>
       </div>
