@@ -325,7 +325,7 @@ function removePaytmDraft(workerId: string) {
   }
 }
 
-function safePaytmAmount(value: unknown) {
+function safeNonNegativeAmount(value: unknown) {
   const amount = Number(value)
   return Number.isFinite(amount) ? Math.max(0, amount) : 0
 }
@@ -342,9 +342,9 @@ type PaytmDraft = {
 function parsePaytmDraft(value: unknown, workerId: string, shiftId: string): PaytmDraft | null {
   if (typeof value !== 'object' || value === null) return null
   const draft = value as Record<string, unknown>
-  const nightPaytm = safePaytmAmount(draft?.nightPaytm)
-  const dutyPaytm = safePaytmAmount(draft?.dutyPaytm ?? draft?.yesterdayPaytm)
-  const todayPaytm = safePaytmAmount(draft?.todayPaytm ?? draft?.todaysPaytm)
+  const nightPaytm = safeNonNegativeAmount(draft?.nightPaytm)
+  const dutyPaytm = safeNonNegativeAmount(draft?.dutyPaytm ?? draft?.yesterdayPaytm)
+  const todayPaytm = safeNonNegativeAmount(draft?.todayPaytm ?? draft?.todaysPaytm)
   const updatedAt = Number(draft.updatedAt ?? draft.paytmDraftUpdatedAt)
   if (draft.workerId !== workerId || draft.shiftId !== shiftId || !Number.isFinite(updatedAt)) return null
   return {
@@ -374,9 +374,9 @@ function paytmDraftFromShift(shift: FirestoreRecord, workerId: string): PaytmDra
 }
 
 function paytmDraftFields(draft?: PaytmDraft | null) {
-  const nightPaytm = safePaytmAmount(draft?.nightPaytm)
-  const yesterdayPaytm = safePaytmAmount(draft?.dutyPaytm)
-  const todaysPaytm = safePaytmAmount(draft?.todayPaytm)
+  const nightPaytm = safeNonNegativeAmount(draft?.nightPaytm)
+  const yesterdayPaytm = safeNonNegativeAmount(draft?.dutyPaytm)
+  const todaysPaytm = safeNonNegativeAmount(draft?.todayPaytm)
   const normalPaytm = rupees(nightPaytm - yesterdayPaytm)
   return {
     nightPaytm,
@@ -395,6 +395,138 @@ function storePaytmDraft(workerId: string, draft: PaytmDraft) {
     ...draft,
     ...paytmDraftFields(draft)
   }))
+}
+
+function dutyOilDraftStorageKey(workerId: string) {
+  return `fueltrack_duty_oil_draft_${workerId}`
+}
+
+type DutyOilItem = {
+  id: string
+  oilName: string
+  opening: number
+  closing: number
+  pricePerUnit: number
+  updatedAt: number
+}
+
+type DutyOilDraft = {
+  workerId: string
+  shiftId: string
+  items: DutyOilItem[]
+  updatedAt: number
+}
+
+function dutyOilItemFromRecord(value: unknown, fallbackId?: string): DutyOilItem | null {
+  if (typeof value !== 'object' || value === null) return null
+  const record = value as Record<string, unknown>
+  const id = String(record.id ?? fallbackId ?? '')
+  if (!id) return null
+  return {
+    id,
+    oilName: String(record.oilName ?? record['Oil Name'] ?? '').trim(),
+    opening: safeNonNegativeAmount(record.opening ?? record.Opening),
+    closing: safeNonNegativeAmount(record.closing ?? record.Closing),
+    pricePerUnit: safeNonNegativeAmount(record.pricePerUnit ?? record['Price per Unit']),
+    updatedAt: Number(record.draftUpdatedAt ?? record.updatedAt) || 0
+  }
+}
+
+function parseDutyOilDraft(value: unknown, workerId: string, shiftId: string): DutyOilDraft | null {
+  if (typeof value !== 'object' || value === null) return null
+  const draft = value as Record<string, unknown>
+  if (draft.workerId !== workerId || draft.shiftId !== shiftId || !Array.isArray(draft.items)) return null
+  const items = draft.items.flatMap((item) => {
+    const parsed = dutyOilItemFromRecord(item)
+    return parsed ? [parsed] : []
+  })
+  return {
+    workerId,
+    shiftId,
+    items,
+    updatedAt: Number(draft.updatedAt) || 0
+  }
+}
+
+function dutyOilEntryFields(worker: ActiveWorker, shift: FirestoreRecord, item: DutyOilItem) {
+  const used = Math.max(0, item.opening - item.closing)
+  return {
+    id: item.id,
+    oilName: item.oilName.trim(),
+    'Oil Name': item.oilName.trim(),
+    opening: item.opening,
+    Opening: item.opening,
+    closing: item.closing,
+    Closing: item.closing,
+    pricePerUnit: item.pricePerUnit,
+    'Price per Unit': item.pricePerUnit,
+    used,
+    sold: used,
+    totalAmount: rupees(used * item.pricePerUnit),
+    'Total Amount': rupees(used * item.pricePerUnit),
+    workerId: worker.workerId,
+    workerName: worker.name,
+    ...activeWorkerIdentity('WORKER', worker),
+    shiftId: shift.id,
+    status: 'active',
+    draftUpdatedAt: item.updatedAt
+  }
+}
+
+function mergeDutyOilItems(...sources: DutyOilItem[][]) {
+  const byId = new Map<string, DutyOilItem>()
+  sources.flat().forEach((item) => {
+    const current = byId.get(item.id)
+    if (!current || item.updatedAt >= current.updatedAt) byId.set(item.id, item)
+  })
+  return [...byId.values()].sort((a, b) => a.id.localeCompare(b.id))
+}
+
+async function saveDutyOilDraftToFirestore(
+  worker: ActiveWorker,
+  shift: FirestoreRecord,
+  items: DutyOilItem[]
+) {
+  const firestore = db
+  if (!firestore) throw new Error('Firebase is not configured')
+  const entries = items.map((item) => dutyOilEntryFields(worker, shift, item))
+  await Promise.all(entries.map((entry) => setDoc(doc(firestore, 'duty_oil_entries', String(entry.id)), {
+    ...entry,
+    updatedAt: serverTimestamp()
+  }, { merge: true })))
+  await setDoc(doc(firestore, 'shifts', shift.id), {
+    dutyOilEntries: entries,
+    dutyOilDraftUpdatedAt: Date.now(),
+    updatedAt: serverTimestamp()
+  }, { merge: true })
+}
+
+async function flushDutyOilDraftToFirestore(worker: ActiveWorker, shift: FirestoreRecord) {
+  if (!db) throw new Error('Firebase is not configured')
+  const localDraftRaw = localStorage.getItem(dutyOilDraftStorageKey(worker.workerId))
+  const localDraft = localDraftRaw
+    ? parseDutyOilDraft(JSON.parse(localDraftRaw) as unknown, worker.workerId, shift.id)
+    : null
+  const [records, shiftSnapshot] = await Promise.all([
+    listRecords('duty_oil_entries', { workerId: worker.workerId }, shift.id),
+    getDoc(doc(db, 'shifts', shift.id))
+  ])
+  const collectionItems = records
+    .filter((record) => record.shiftId === shift.id)
+    .flatMap((record) => {
+      const item = dutyOilItemFromRecord(record, record.id)
+      return item ? [item] : []
+    })
+  const shiftData = shiftSnapshot.exists() ? shiftSnapshot.data() : {}
+  const shiftItems = Array.isArray(shiftData.dutyOilEntries)
+    ? shiftData.dutyOilEntries.flatMap((entry: unknown) => {
+      const item = dutyOilItemFromRecord(entry)
+      return item ? [item] : []
+    })
+    : []
+  const items = mergeDutyOilItems(collectionItems, shiftItems, localDraft?.items ?? [])
+  if (items.length > 0) await saveDutyOilDraftToFirestore(worker, shift, items)
+  return items
 }
 
 async function findInProgressShift(workerId: string) {
@@ -1174,6 +1306,7 @@ function GenericModule({ title, collectionName, fields, role, activeWorker }: {
 }) {
   const [records, setRecords] = useState<FirestoreRecord[]>([])
   const [open, setOpen] = useState(false)
+  const [editingRecord, setEditingRecord] = useState<FirestoreRecord | null>(null)
   const [values, setValues] = useState<Record<string, string>>({})
   const [customDutyName, setCustomDutyName] = useState(false)
   const [error, setError] = useState('')
@@ -1235,6 +1368,8 @@ function GenericModule({ title, collectionName, fields, role, activeWorker }: {
       if (collectionName === 'duty_payments' && role === 'WORKER') {
         if (!activeShift || !activeWorker) throw new Error('Start a new shift before adding duty payments')
         await saveWorkerDutyPayment(recordValues, activeShift, activeWorker)
+      } else if (editingRecord) {
+        await updateRecord(collectionName, editingRecord.id, recordValues)
       } else {
         await createRecord(collectionName, {
           ...recordValues,
@@ -1244,13 +1379,41 @@ function GenericModule({ title, collectionName, fields, role, activeWorker }: {
         })
       }
       setValues({})
+      setEditingRecord(null)
       setCustomDutyName(false)
       setOpen(false)
       setRecords(await fetchRecords())
-      setSuccess('Saved successfully!')
+      setSuccess(editingRecord ? 'Entry updated successfully!' : 'Saved successfully!')
     } catch (e: unknown) {
       setError(errorMessage(e))
     }
+  }
+
+  const removeOilSale = async (record: FirestoreRecord) => {
+    const name = String(record['Oil Name'] ?? record.itemName ?? 'this oil entry')
+    if (!window.confirm(`Delete ${name}?`)) return
+    setError('')
+    setSuccess('')
+    try {
+      if (!db) throw new Error('Firebase is not configured')
+      await deleteDoc(doc(db, collectionName, record.id))
+      setRecords(await fetchRecords())
+      setSuccess(`${name} deleted.`)
+    } catch (e: unknown) {
+      setError(errorMessage(e))
+    }
+  }
+
+  const editOilSale = (record: FirestoreRecord) => {
+    setEditingRecord(record)
+    setValues({
+      'Oil Name': String(record['Oil Name'] ?? record.itemName ?? ''),
+      'Number of Bottles Sold': String(record['Number of Bottles Sold'] ?? record['Quantity Sold'] ?? ''),
+      'Price per Bottle': String(record['Price per Bottle'] ?? record['Price Per Litre'] ?? record.price ?? '')
+    })
+    setError('')
+    setSuccess('')
+    setOpen(true)
   }
 
   return (
@@ -1259,6 +1422,7 @@ function GenericModule({ title, collectionName, fields, role, activeWorker }: {
         setValues(collectionName === 'fuel_prices'
           ? { 'Effective Date': localDateInputValue() }
           : collectionName === 'expenses' ? { Date: localDateInputValue() } : {})
+        setEditingRecord(null)
         setCustomDutyName(false)
         setError('')
         setSuccess('')
@@ -1266,6 +1430,7 @@ function GenericModule({ title, collectionName, fields, role, activeWorker }: {
       }} disabled={role === 'WORKER' && (!activeShift || shiftLoading)}>+ Add New</button></div>
       {shiftError && <div className="error">{shiftError}</div>}
       {open && <form className="form-card" onSubmit={save}>
+        {editingRecord && collectionName === 'oil_sales' && <h2>Update Oil Sales Entry</h2>}
         {collectionName === 'duty_payments' && role === 'WORKER' && <>
           <div className="duty-payment-name-section">
             <span className="duty-payment-name-label">Person Name</span>
@@ -1319,8 +1484,13 @@ function GenericModule({ title, collectionName, fields, role, activeWorker }: {
         {collectionName === 'oil_sales' && <div className="calculation"><div><span>Total Amount</span><strong>₹{(Number(values['Number of Bottles Sold'] || 0) * Number(values['Price per Bottle'] || 0)).toFixed(2)}</strong></div></div>}
         {collectionName === 'distilled_water_sales' && <div className="calculation"><div><span>Total Amount</span><strong>₹{(Number(values['Number of Bottles Sold'] || 0) * Number(values['Bottle Price'] || 0)).toFixed(2)}</strong></div></div>}
         {error && <div className="error">{error}</div>}
-        <div className="form-actions"><button type="button" className="secondary" onClick={() => setOpen(false)}>Cancel</button>
-          <button className="primary" disabled={collectionName === 'duty_payments' && role === 'WORKER' && !String(values['Person Name'] ?? '').trim()}>Save</button>
+        <div className="form-actions"><button type="button" className="secondary" onClick={() => {
+          setOpen(false)
+          setEditingRecord(null)
+        }}>Cancel</button>
+          <button className="primary" disabled={collectionName === 'duty_payments' && role === 'WORKER' && !String(values['Person Name'] ?? '').trim()}>
+            {editingRecord && collectionName === 'oil_sales' ? 'Update Entry' : 'Save'}
+          </button>
         </div>
       </form>}
       {error && !open && <div className="error">{error}</div>}
@@ -1332,9 +1502,174 @@ function GenericModule({ title, collectionName, fields, role, activeWorker }: {
           {collectionName === 'oil_sales' && <div><small>Total Amount</small><strong>₹{String(record['Total Amount'] ?? '0')}</strong></div>}
           {collectionName === 'distilled_water_sales' && <div><small>Total Amount</small><strong>₹{String(record['Total Amount'] ?? '0')}</strong></div>}
           {Boolean(record.workerName) && <div><small>Worker</small><strong>{String(record.workerName)} · {String(record.workerId ?? '—')}</strong></div>}
+          {collectionName === 'oil_sales' && role === 'WORKER' && <div className="record-actions">
+            <button type="button" className="secondary compact" onClick={() => editOilSale(record)}><Pencil size={16} /> Edit</button>
+            <button type="button" className="secondary compact danger-action" onClick={() => { void removeOilSale(record) }}><Trash2 size={16} /> Delete</button>
+          </div>}
         </article>)}</div>}
+      {collectionName === 'oil_sales' && records.length > 0 && <div className="oil-sales-summary">
+        <span>Total Oil Sales</span><strong>₹{formatShiftAmount(records.reduce((total, record) => total + recordAmount(record), 0))}</strong>
+      </div>}
     </section>
   )
+}
+
+function DutyOilSection({ activeWorker }: { activeWorker: ActiveWorker | null }) {
+  const { shift: activeShift, loading: shiftLoading } = useCurrentWorkerShift(activeWorker)
+  const [items, setItems] = useState<DutyOilItem[]>([])
+  const [loading, setLoading] = useState(true)
+  const [draftReady, setDraftReady] = useState(false)
+  const [draftDirty, setDraftDirty] = useState(false)
+  const [error, setError] = useState('')
+  const [success, setSuccess] = useState('')
+  const autosaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const saveQueue = useRef<Promise<void>>(Promise.resolve())
+
+  useEffect(() => {
+    let active = true
+    setDraftReady(false)
+    setDraftDirty(false)
+    setItems([])
+    setError('')
+    if (!activeWorker || !activeShift) {
+      setLoading(false)
+      return () => { active = false }
+    }
+    setLoading(true)
+    void Promise.all([
+      listRecords('duty_oil_entries', { workerId: activeWorker.workerId }, activeShift.id),
+      db ? getDoc(doc(db, 'shifts', activeShift.id)) : Promise.reject(new Error('Firebase is not configured'))
+    ]).then(([records, shiftSnapshot]) => {
+      if (!active) return
+      const collectionItems = records
+        .filter((record) => record.shiftId === activeShift.id && record.workerId === activeWorker.workerId)
+        .flatMap((record) => {
+          const item = dutyOilItemFromRecord(record, record.id)
+          return item ? [item] : []
+        })
+      const shiftData = shiftSnapshot.exists() ? shiftSnapshot.data() : {}
+      const shiftItems = Array.isArray(shiftData.dutyOilEntries)
+        ? shiftData.dutyOilEntries.flatMap((entry: unknown) => {
+          const item = dutyOilItemFromRecord(entry)
+          return item ? [item] : []
+        })
+        : []
+      let localItems: DutyOilItem[] = []
+      try {
+        const rawDraft = localStorage.getItem(dutyOilDraftStorageKey(activeWorker.workerId))
+        if (rawDraft) {
+          const localDraft = parseDutyOilDraft(JSON.parse(rawDraft) as unknown, activeWorker.workerId, activeShift.id)
+          if (localDraft) localItems = localDraft.items
+        }
+      } catch (draftError: unknown) {
+        setError(`Could not restore Duty Oil draft: ${errorMessage(draftError)}`)
+      }
+      setItems(mergeDutyOilItems(collectionItems, shiftItems, localItems))
+      setDraftReady(true)
+    }).catch((loadError: unknown) => {
+      if (active) setError(errorMessage(loadError))
+    }).finally(() => {
+      if (active) setLoading(false)
+    })
+    return () => {
+      active = false
+      if (autosaveTimer.current) clearTimeout(autosaveTimer.current)
+    }
+  }, [activeWorker, activeShift])
+
+  useEffect(() => {
+    if (!activeWorker || !activeShift || !draftReady || !draftDirty) return
+    const updatedItems = items.map((item) => ({ ...item }))
+    const draft: DutyOilDraft = {
+      workerId: activeWorker.workerId,
+      shiftId: activeShift.id,
+      items: updatedItems,
+      updatedAt: Date.now()
+    }
+    try {
+      localStorage.setItem(dutyOilDraftStorageKey(activeWorker.workerId), JSON.stringify(draft))
+    } catch (draftError: unknown) {
+      setError(`Could not save local Duty Oil draft: ${errorMessage(draftError)}`)
+    }
+    if (autosaveTimer.current) clearTimeout(autosaveTimer.current)
+    autosaveTimer.current = setTimeout(() => {
+      saveQueue.current = saveQueue.current.then(() =>
+        saveDutyOilDraftToFirestore(activeWorker, activeShift, updatedItems)
+      ).catch((saveError: unknown) => {
+        setError(`Could not autosave Duty Oil details: ${errorMessage(saveError)}`)
+      })
+    }, 300)
+    return () => {
+      if (autosaveTimer.current) clearTimeout(autosaveTimer.current)
+    }
+  }, [activeWorker, activeShift, draftReady, draftDirty, items])
+
+  const addItem = () => {
+    setItems((previous) => [...previous, {
+      id: globalThis.crypto.randomUUID(),
+      oilName: '',
+      opening: 0,
+      closing: 0,
+      pricePerUnit: 0,
+      updatedAt: Date.now()
+    }])
+    setDraftDirty(true)
+    setSuccess('')
+  }
+
+  const updateItem = (id: string, changes: Partial<Omit<DutyOilItem, 'id' | 'updatedAt'>>) => {
+    setItems((previous) => previous.map((item) => item.id === id
+      ? { ...item, ...changes, updatedAt: Date.now() }
+      : item))
+    setDraftDirty(true)
+    setError('')
+    setSuccess('')
+  }
+
+  return (
+    <section className="page panel duty-oil-section">
+      <div className="page-head">
+        <div><p className="eyebrow">WORKER STOCK TRACKING</p><h2>Duty Oil</h2></div>
+        <button type="button" className="primary compact" onClick={addItem}
+          disabled={!activeWorker || !activeShift || shiftLoading || !draftReady}>+ Add Duty Oil Item</button>
+      </div>
+      <p className="muted">Opening and closing counts are saved as you work. Used / Sold and amount are calculated automatically.</p>
+      {error && <div className="error">{error}</div>}
+      {success && <div className="success">{success}</div>}
+      {!activeShift && !shiftLoading && <div className="empty compact-empty">Start a shift to track Duty Oil.</div>}
+      {loading ? <div className="empty compact-empty"><div className="spinner" />Restoring Duty Oil draft…</div> :
+        items.length === 0 ? <div className="empty compact-empty">No Duty Oil items yet. Add an item to enter opening and closing counts.</div> :
+        <div className="duty-oil-list">{items.map((item) => {
+          const used = Math.max(0, item.opening - item.closing)
+          const totalAmount = rupees(used * item.pricePerUnit)
+          return <article className="duty-oil-card" key={item.id}>
+            <label>Oil Name<input required value={item.oilName} disabled={!draftReady}
+              placeholder="e.g. 40 Oil, 2T Oil"
+              onChange={(event) => updateItem(item.id, { oilName: event.target.value })} /></label>
+            <div className="field-grid">
+              <label>Opening<input type="number" min="0" step="0.01" value={item.opening} disabled={!draftReady}
+                onChange={(event) => updateItem(item.id, { opening: safeNonNegativeAmount(event.target.value) })} /></label>
+              <label>Closing<input type="number" min="0" step="0.01" value={item.closing} disabled={!draftReady}
+                onChange={(event) => updateItem(item.id, { closing: safeNonNegativeAmount(event.target.value) })} /></label>
+              <label>Price per Unit (optional)<input type="number" min="0" step="0.01" value={item.pricePerUnit} disabled={!draftReady}
+                onChange={(event) => updateItem(item.id, { pricePerUnit: safeNonNegativeAmount(event.target.value) })} /></label>
+            </div>
+            <div className="duty-oil-totals">
+              <span>Used / Sold <strong>{used.toFixed(2)}</strong></span>
+              <span>Total Amount <strong>₹{totalAmount.toFixed(2)}</strong></span>
+            </div>
+          </article>
+        })}</div>}
+    </section>
+  )
+}
+
+function WorkerOilSales({ role, activeWorker }: { role: Role; activeWorker: ActiveWorker | null }) {
+  return <>
+    <GenericModule title="Oil Sales" collectionName="oil_sales"
+      fields={['Oil Name', 'Number of Bottles Sold', 'Price per Bottle']} role={role} activeWorker={activeWorker} />
+    {role === 'WORKER' && <DutyOilSection activeWorker={activeWorker} />}
+  </>
 }
 
 function BunkDetails() {
@@ -1714,6 +2049,7 @@ function recordIsToday(record: FirestoreRecord) {
 type ShiftReportSnapshot = {
   pumpReadings: FirestoreRecord[]
   oilSales: FirestoreRecord[]
+  dutyOilEntries: FirestoreRecord[]
   waterSales: FirestoreRecord[]
   tankerEntries: FirestoreRecord[]
   expenses: FirestoreRecord[]
@@ -1743,13 +2079,14 @@ type ShiftReportSnapshot = {
 }
 
 type ShiftEditDraft = Pick<ShiftReportSnapshot,
-  'pumpReadings' | 'oilSales' | 'waterSales' | 'tankerEntries' |
+  'pumpReadings' | 'oilSales' | 'dutyOilEntries' | 'waterSales' | 'tankerEntries' |
   'expenses' | 'dutyPayments' | 'cashEntries' | 'paymentRecords'
 >
 
 function createShiftReport(records: {
   pumpReadings: FirestoreRecord[]
   oilSales: FirestoreRecord[]
+  dutyOilEntries?: FirestoreRecord[]
   waterSales: FirestoreRecord[]
   tankerEntries: FirestoreRecord[]
   expenses: FirestoreRecord[]
@@ -1782,6 +2119,7 @@ function createShiftReport(records: {
   const reconciliationDifference = rupees(totalAccounted - netCollectable)
   return {
     ...records,
+    dutyOilEntries: records.dutyOilEntries ?? [],
     cashEntries: sortedCash,
     paymentRecords,
     totals: {
@@ -1820,6 +2158,7 @@ function shiftReportFromApproval(approval: FirestoreRecord, workerId?: string): 
   const workerRows = (value: unknown) => reportRows(value).filter((record) => !workerId || record.workerId === workerId)
   const pumpReadings = workerRows(approval.pumpReadings)
   const oilSales = workerRows(approval.oilSales)
+  const dutyOilEntries = workerRows(approval.dutyOilEntries)
   const waterSales = workerRows(approval.waterSales)
   const tankerEntries = workerRows(approval.tankerEntries)
   const expenses = workerRows(approval.expenses)
@@ -1834,7 +2173,7 @@ function shiftReportFromApproval(approval: FirestoreRecord, workerId?: string): 
     if (shiftStart && shiftEnd) return recordedAt >= shiftStart && recordedAt <= shiftEnd
     return String(record.date ?? record.Date ?? '') === dateInputValue(shiftStart || shiftEnd || 0)
   })
-  const derived = createShiftReport({ pumpReadings, oilSales, waterSales, tankerEntries, expenses, dutyPayments, cashEntries, paymentRecords })
+  const derived = createShiftReport({ pumpReadings, oilSales, dutyOilEntries, waterSales, tankerEntries, expenses, dutyPayments, cashEntries, paymentRecords })
   const savedOrDerived = (key: string, fallback: number) =>
     !workerId && Object.prototype.hasOwnProperty.call(storedTotals, key) ? recordNumber(storedTotals, key) : fallback
   const pumpSales = pumpReadings.length
@@ -1980,6 +2319,7 @@ function createShiftEditDraft(report: ShiftReportSnapshot): ShiftEditDraft {
   return {
     pumpReadings: report.pumpReadings.map((record) => ({ ...record })),
     oilSales: report.oilSales.map((record) => ({ ...record })),
+    dutyOilEntries: report.dutyOilEntries.map((record) => ({ ...record })),
     waterSales: report.waterSales.map((record) => ({ ...record })),
     tankerEntries: report.tankerEntries.map((record) => ({ ...record })),
     expenses: report.expenses.map((record) => ({ ...record })),
@@ -2107,6 +2447,7 @@ async function saveShiftHistoryEdit(
   const prepared: ShiftEditDraft = {
     pumpReadings: withWorkerIdentity(normalized.pumpReadings),
     oilSales: withWorkerIdentity(normalized.oilSales),
+    dutyOilEntries: withWorkerIdentity(normalized.dutyOilEntries),
     waterSales: withWorkerIdentity(normalized.waterSales),
     tankerEntries: withWorkerIdentity(normalized.tankerEntries),
     expenses: withWorkerIdentity(normalized.expenses),
@@ -2164,6 +2505,7 @@ async function saveShiftHistoryEdit(
   const approvalData = {
     pumpReadings: prepared.pumpReadings,
     oilSales: prepared.oilSales,
+    dutyOilEntries: prepared.dutyOilEntries,
     waterSales: prepared.waterSales,
     tankerEntries: prepared.tankerEntries,
     expenses: prepared.expenses,
@@ -2414,6 +2756,16 @@ function ShiftReportReceipt({ report, workerName, workerId, shiftId, shiftDate, 
             {moneyRow('Total Distilled Water Sales', report.totals.waterSales)}
           </ul>
         </section>
+        <section className="receipt-section">
+          <h3>DUTY OIL OPENING / CLOSING</h3>
+          {report.dutyOilEntries.length === 0 ? <p className="receipt-empty">No Duty Oil counts saved</p> :
+            <ul className="receipt-item-list">{report.dutyOilEntries.map((record, index) =>
+              <li key={record.id || `duty-oil-${index}`}>
+                <span>{String(record.oilName ?? record['Oil Name'] ?? 'Oil')} · Opening {formatShiftAmount(recordNumber(record, 'opening', 'Opening'))} · Closing {formatShiftAmount(recordNumber(record, 'closing', 'Closing'))} · Used / Sold {formatShiftAmount(recordNumber(record, 'used', 'sold'))}</span>
+                <strong>₹{formatShiftAmount(recordAmount(record))}</strong>
+              </li>
+            )}</ul>}
+        </section>
 
         <h3 className="receipt-group-heading">SECTION 4 · EXPENSES &amp; DUTY PAYMENTS</h3>
         <section className="receipt-section">
@@ -2516,7 +2868,7 @@ async function deleteShiftHistoryRecord(shiftId: string, workerId?: string) {
   if (!shiftId) throw new Error('This history record has no linked shift ID and cannot be safely deleted.')
   const shiftEntries = [
     'pump_readings', 'tanker_entries', 'expenses', 'duty_payments',
-    'oil_sales', 'distilled_water_sales', 'cash_entries', 'worker_payments', 'shift_approvals'
+    'oil_sales', 'duty_oil_entries', 'distilled_water_sales', 'cash_entries', 'worker_payments', 'shift_approvals'
   ]
   const snapshots = await Promise.all(shiftEntries.map((name) =>
     getDocs(query(
@@ -2572,6 +2924,7 @@ function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: Active
     const collections = [
       ['pumpReadings', 'pump_readings'],
       ['oilSales', 'oil_sales'],
+      ['dutyOilEntries', 'duty_oil_entries'],
       ['waterSales', 'distilled_water_sales'],
       ['tankerEntries', 'tanker_entries'],
       ['expenses', 'expenses'],
@@ -2583,10 +2936,10 @@ function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: Active
       const rows = await listRecords(
         collectionName,
         workerFilter,
-        key === 'tankerEntries' ? currentShift.id : undefined
+        key === 'tankerEntries' || key === 'dutyOilEntries' ? currentShift.id : undefined
       )
       return [key, rows.filter((record) => {
-        if (key === 'tankerEntries') {
+        if (key === 'tankerEntries' || key === 'dutyOilEntries') {
           return record.shiftId === currentShift.id && record.workerId === activeWorker?.workerId
         }
         const recordedAt = timestampValue(record.createdAt ?? record.timestamp)
@@ -2629,7 +2982,7 @@ function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: Active
     let refreshTimer: ReturnType<typeof setTimeout> | null = null
     const collections = role === 'WORKER'
       ? ['shifts', 'shift_approvals', 'pump_readings', 'oil_sales', 'distilled_water_sales',
-        'tanker_entries', 'expenses', 'duty_payments', 'cash_entries', 'worker_payments'] as const
+        'duty_oil_entries', 'tanker_entries', 'expenses', 'duty_payments', 'cash_entries', 'worker_payments'] as const
       : ['shift_approvals'] as const
     const unsubscribe = collections.map((collectionName) =>
       subscribeRecords(collectionName, () => {
@@ -2709,6 +3062,7 @@ function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: Active
       if (!db) throw new Error('Firebase is not configured')
       await flushPumpDraftToFirestore(activeWorker, activeShift)
       await flushPaytmDraftToFirestore(activeWorker, activeShift)
+      const dutyOilEntries = await flushDutyOilDraftToFirestore(activeWorker, activeShift)
       const refreshedData = await loadShiftData()
       const finalReport = refreshedData.report
       if (!finalReport) throw new Error('The active shift report could not be refreshed before submission.')
@@ -2730,6 +3084,7 @@ function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: Active
         shiftStartTime: activeShift.startTime ?? activeShift.createdAt,
         pumpReadings: finalReport.pumpReadings,
         oilSales: finalReport.oilSales,
+        dutyOilEntries,
         waterSales: finalReport.waterSales,
         tankerEntries: finalReport.tankerEntries,
         expenses: finalReport.expenses,
@@ -2789,9 +3144,16 @@ function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: Active
       }
       const draftCleanupError = removePumpDraft(activeWorker.workerId, activeShift.id)
       const paytmDraftCleanupError = removePaytmDraft(activeWorker.workerId)
+      let dutyOilDraftCleanupError = ''
+      try {
+        localStorage.removeItem(dutyOilDraftStorageKey(activeWorker.workerId))
+      } catch (cleanupError: unknown) {
+        dutyOilDraftCleanupError = errorMessage(cleanupError)
+      }
       const postSubmitWarnings = [
         draftCleanupError && `Shift submitted successfully, but the local pump draft could not be cleared: ${draftCleanupError}`,
         paytmDraftCleanupError && `Shift submitted successfully, but the local Paytm draft could not be cleared: ${paytmDraftCleanupError}`,
+        dutyOilDraftCleanupError && `Shift submitted successfully, but the local Duty Oil draft could not be cleared: ${dutyOilDraftCleanupError}`,
         ownerPushError
       ].filter(Boolean)
       if (postSubmitWarnings.length > 0) setError(postSubmitWarnings.join(' '))
@@ -2807,6 +3169,7 @@ function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: Active
         shiftStartTime: activeShift.startTime ?? activeShift.createdAt,
         pumpReadings: finalReport.pumpReadings,
         oilSales: finalReport.oilSales,
+        dutyOilEntries,
         waterSales: finalReport.waterSales,
         tankerEntries: finalReport.tankerEntries,
         expenses: finalReport.expenses,
@@ -4039,9 +4402,9 @@ function WorkerPayment({ activeWorker }: { activeWorker: ActiveWorker | null }) 
     const draft: PaytmDraft = {
       workerId: activeWorker.workerId,
       shiftId: activeShift.id,
-      nightPaytm: safePaytmAmount(nightPaytm),
-      dutyPaytm: safePaytmAmount(dutyPaytm),
-      todayPaytm: safePaytmAmount(todayPaytm),
+      nightPaytm: safeNonNegativeAmount(nightPaytm),
+      dutyPaytm: safeNonNegativeAmount(dutyPaytm),
+      todayPaytm: safeNonNegativeAmount(todayPaytm),
       updatedAt: Date.now()
     }
     try {
@@ -4076,9 +4439,9 @@ function WorkerPayment({ activeWorker }: { activeWorker: ActiveWorker | null }) 
       const draft: PaytmDraft = {
         workerId: activeWorker.workerId,
         shiftId: activeShift.id,
-        nightPaytm: safePaytmAmount(nightPaytm),
-        dutyPaytm: safePaytmAmount(dutyPaytm),
-        todayPaytm: safePaytmAmount(todayPaytm),
+        nightPaytm: safeNonNegativeAmount(nightPaytm),
+        dutyPaytm: safeNonNegativeAmount(dutyPaytm),
+        todayPaytm: safeNonNegativeAmount(todayPaytm),
         updatedAt: Date.now()
       }
       if (autosaveTimer.current) clearTimeout(autosaveTimer.current)
@@ -4527,7 +4890,7 @@ function AppShell({ role, activeWorker, onExit, onLogout, sessionError }: {
           <Route path="/notifications" element={<GenericModule title="Notifications" collectionName="notifications" fields={['Title', 'Message', 'Read Status']} role={role} activeWorker={activeWorker} />} />
           <Route path="/settings" element={<GenericModule title="Settings" collectionName="settings" fields={['Setting', 'Value']} role={role} activeWorker={activeWorker} />} />
           <Route path="/tanker" element={<TankerEntry role={role} activeWorker={activeWorker} />} />
-          <Route path="/oil-sales" element={<GenericModule title="Oil Sales" collectionName="oil_sales" fields={['Oil Name', 'Number of Bottles Sold', 'Price per Bottle']} role={role} activeWorker={activeWorker} />} />
+          <Route path="/oil-sales" element={<WorkerOilSales role={role} activeWorker={activeWorker} />} />
           <Route path="/water-sales" element={<GenericModule title="Distilled Water Sales" collectionName="distilled_water_sales" fields={['Product Name', 'Number of Bottles Sold', 'Bottle Price']} role={role} activeWorker={activeWorker} />} />
           <Route path="/pump-reading" element={<PumpReading role={role} activeWorker={activeWorker} />} />
           <Route path="/cash" element={<Cash role={role} activeWorker={activeWorker} />} />
