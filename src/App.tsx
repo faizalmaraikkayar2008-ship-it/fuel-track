@@ -1905,6 +1905,15 @@ function recordAmount(record: FirestoreRecord) {
   return recordNumber(record, 'totalAmount', 'Total Amount', 'Amount', 'amount', 'total', 'Total')
 }
 
+function dutyOilEntryAmount(record: FirestoreRecord) {
+  const savedAmountKeys = ['dutyOilTotal', 'totalAmount', 'Total Amount', 'Amount', 'amount', 'total', 'Total']
+  if (savedAmountKeys.some((key) => record[key] !== undefined && record[key] !== null && record[key] !== '')) {
+    return recordNumber(record, ...savedAmountKeys)
+  }
+  const used = Math.max(0, recordNumber(record, 'opening', 'Opening') - recordNumber(record, 'closing', 'Closing'))
+  return rupees(used * recordNumber(record, 'pricePerUnit', 'Price per Unit'))
+}
+
 function recordDateLabel(record: FirestoreRecord, ...keys: string[]) {
   const value = keys.map((key) => record[key]).find((item) => item !== undefined && item !== null)
   const milliseconds = timestampValue(value)
@@ -2118,6 +2127,7 @@ type ShiftReportSnapshot = {
     pumpSales: number
     pumpLitres: number
     oilSales: number
+    dutyOilSales: number
     waterSales: number
     tankerAmount: number
     expenses: number
@@ -2160,10 +2170,11 @@ function createShiftReport(records: {
   ).slice(0, 1)
   const pumpSales = records.pumpReadings.reduce((sum, record) => sum + recordAmount(record), 0)
   const oilSales = records.oilSales.reduce((sum, record) => sum + recordAmount(record), 0)
+  const dutyOilSales = (records.dutyOilEntries ?? []).reduce((sum, record) => sum + dutyOilEntryAmount(record), 0)
   const waterSales = records.waterSales.reduce((sum, record) => sum + recordAmount(record), 0)
   const expenses = records.expenses.reduce((sum, record) => sum + recordAmount(record), 0)
   const dutyPayments = records.dutyPayments.reduce((sum, record) => sum + recordAmount(record), 0)
-  const totalSales = rupees(pumpSales + oilSales + waterSales)
+  const totalSales = rupees(pumpSales + oilSales + dutyOilSales + waterSales)
   const netCollectable = rupees(totalSales - expenses - dutyPayments)
   const paytmCollection = rupees(paymentRecords.reduce((sum, record) => sum + recordNumber(record, 'totalPaytm', 'Total Paytm'), 0))
   const expectedPaytm = rupees(paymentRecords.reduce((sum, record) => {
@@ -2184,6 +2195,7 @@ function createShiftReport(records: {
       pumpSales: rupees(pumpSales),
       pumpLitres: records.pumpReadings.reduce((sum, record) => sum + recordNumber(record, 'netLitres', 'litres', 'Litres'), 0),
       oilSales: rupees(oilSales),
+      dutyOilSales: rupees(dutyOilSales),
       waterSales: rupees(waterSales),
       tankerAmount: rupees(records.tankerEntries.reduce((sum, record) => sum + recordAmount(record), 0)),
       expenses: rupees(expenses),
@@ -2233,13 +2245,26 @@ function shiftReportFromApproval(approval: FirestoreRecord, workerId?: string): 
   })
   const derived = createShiftReport({ pumpReadings, oilSales, dutyOilEntries, waterSales, tankerEntries, expenses, dutyPayments, cashEntries, paymentRecords })
   const savedOrDerived = (key: string, fallback: number) =>
-    !workerId && Object.prototype.hasOwnProperty.call(storedTotals, key) ? recordNumber(storedTotals, key) : fallback
+    !workerId && Object.prototype.hasOwnProperty.call(storedTotals, key)
+      ? recordNumber(storedTotals, key)
+      : !workerId && Object.prototype.hasOwnProperty.call(approval, key)
+        ? recordNumber(approval, key)
+        : fallback
+  const savedDutyOilOrDerived = (key: string, fallback: number) =>
+    (!workerId || approval.workerId === workerId) && Object.prototype.hasOwnProperty.call(storedTotals, key)
+      ? recordNumber(storedTotals, key)
+      : (!workerId || approval.workerId === workerId) && Object.prototype.hasOwnProperty.call(approval, key)
+        ? recordNumber(approval, key)
+        : fallback
   const pumpSales = pumpReadings.length
     ? derived.totals.pumpSales
     : savedOrDerived('pumpSales', savedOrDerived('pumpSalesTotal', derived.totals.pumpSales))
   const oilSalesTotal = oilSales.length
     ? derived.totals.oilSales
     : savedOrDerived('oilSales', savedOrDerived('oilSalesTotal', derived.totals.oilSales))
+  const dutyOilSalesTotal = dutyOilEntries.length
+    ? derived.totals.dutyOilSales
+    : savedDutyOilOrDerived('dutyOilSales', savedDutyOilOrDerived('dutyOilSalesTotal', savedDutyOilOrDerived('dutyOilTotal', derived.totals.dutyOilSales)))
   const waterSalesTotal = waterSales.length
     ? derived.totals.waterSales
     : savedOrDerived('waterSales', savedOrDerived('waterSalesTotal', derived.totals.waterSales))
@@ -2258,7 +2283,7 @@ function shiftReportFromApproval(approval: FirestoreRecord, workerId?: string): 
   const expectedPaytm = paymentRecords.length
     ? derived.totals.expectedPaytm
     : savedOrDerived('expectedPaytm', derived.totals.expectedPaytm)
-  const totalSales = rupees(pumpSales + oilSalesTotal + waterSalesTotal)
+  const totalSales = rupees(pumpSales + oilSalesTotal + dutyOilSalesTotal + waterSalesTotal)
   const netCollectable = rupees(totalSales - expensesTotal - dutyPaymentsTotal)
   const expectedCash = rupees(netCollectable - expectedPaytm)
   const totalAccounted = rupees(cashCounted + paytmCollection)
@@ -2269,6 +2294,7 @@ function shiftReportFromApproval(approval: FirestoreRecord, workerId?: string): 
       pumpSales,
       pumpLitres: pumpReadings.length ? derived.totals.pumpLitres : savedOrDerived('pumpLitres', derived.totals.pumpLitres),
       oilSales: oilSalesTotal,
+      dutyOilSales: dutyOilSalesTotal,
       waterSales: waterSalesTotal,
       tankerAmount: tankerEntries.length
         ? derived.totals.tankerAmount
@@ -2330,6 +2356,7 @@ function shiftPumpSummaries(report: ShiftReportSnapshot): ShiftPumpSummary[] {
 function shiftSettlement(report: ShiftReportSnapshot) {
   const totalFuelSales = rupees(report.totals.pumpSales)
   const totalOilSales = rupees(report.totals.oilSales)
+  const totalDutyOilSales = rupees(report.totals.dutyOilSales)
   const totalWaterSales = rupees(report.totals.waterSales)
   const totalAccountCredit = rupees(report.totals.tankerAmount)
   const totalPaytm = report.paymentRecords.length
@@ -2337,7 +2364,7 @@ function shiftSettlement(report: ShiftReportSnapshot) {
     : report.totals.paytmCollection
   const totalExpenses = rupees(report.totals.expenses)
   const totalDutyPayment = rupees(report.totals.dutyPayments)
-  const totalSales = rupees(totalFuelSales + totalOilSales + totalWaterSales)
+  const totalSales = rupees(totalFuelSales + totalOilSales + totalDutyOilSales + totalWaterSales)
   const finalNetSales = rupees(
     totalSales -
     (totalAccountCredit + totalPaytm + totalExpenses + totalDutyPayment)
@@ -2584,6 +2611,7 @@ async function saveShiftHistoryEdit(
     totals: report.totals,
     pumpSalesTotal: report.totals.pumpSales,
     oilSalesTotal: report.totals.oilSales,
+    dutyOilSalesTotal: report.totals.dutyOilSales,
     waterSalesTotal: report.totals.waterSales,
     tankerAmountTotal: report.totals.tankerAmount,
     expensesTotal: report.totals.expenses,
@@ -2736,6 +2764,7 @@ async function exportShiftPdf(report: ShiftReportSnapshot, details: {
   write(`Fuel Sales | INR ${formatShiftAmount(report.totals.pumpSales)}`)
   write(`Account Credit (already inside fuel sales) | INR ${formatShiftAmount(report.totals.tankerAmount)}`)
   write(`Oil & Lubricant Sales | INR ${formatShiftAmount(report.totals.oilSales)}`)
+  write(`Duty Oil Sales | INR ${formatShiftAmount(report.totals.dutyOilSales)}`)
   write(`Distilled Water Sales | INR ${formatShiftAmount(report.totals.waterSales)}`)
   write(`TOTAL SALES | INR ${formatShiftAmount(report.totals.totalSales)}`, true)
   write(`Expenses | INR ${formatShiftAmount(expensesTotal)}`)
@@ -2749,6 +2778,7 @@ async function exportShiftPdf(report: ShiftReportSnapshot, details: {
   write(`Difference | INR ${formatShiftAmount(Math.abs(settlement.difference))} ${settlement.difference < 0 ? 'SHORTAGE' : settlement.difference > 0 ? 'EXCESS' : 'SETTLED'}`)
   write(`Total Fuel Sales | INR ${formatShiftAmount(report.totals.pumpSales)}`)
   write(`Total Oil & Lubricant Sales | INR ${formatShiftAmount(report.totals.oilSales)}`)
+  write(`Total Duty Oil Sales | INR ${formatShiftAmount(report.totals.dutyOilSales)}`)
   write(`Total Distilled Water Sales | INR ${formatShiftAmount(report.totals.waterSales)}`)
   write(`TOTAL SALES | INR ${formatShiftAmount(settlement.totalSales)}`, true)
   write(`Less: Account Credit | - INR ${formatShiftAmount(settlement.totalAccountCredit)}`)
@@ -2824,6 +2854,7 @@ function ShiftReportReceipt({ report, workerName, workerId, shiftId, shiftDate, 
           <h3>OIL, WATER &amp; OTHER SALES CARD</h3>
           <ul className="receipt-item-list">
             {moneyRow('Total Oil & Lubricant Sales', report.totals.oilSales)}
+            {moneyRow('Total Duty Oil Sales', report.totals.dutyOilSales)}
             {moneyRow('Total Distilled Water Sales', report.totals.waterSales)}
           </ul>
         </section>
@@ -2833,7 +2864,7 @@ function ShiftReportReceipt({ report, workerName, workerId, shiftId, shiftDate, 
             <ul className="receipt-item-list">{report.dutyOilEntries.map((record, index) =>
               <li key={record.id || `duty-oil-${index}`}>
                 <span>{String(record.oilName ?? record['Oil Name'] ?? 'Oil')} · Opening {formatShiftAmount(recordNumber(record, 'opening', 'Opening'))} · Closing {formatShiftAmount(recordNumber(record, 'closing', 'Closing'))} · Used / Sold {formatShiftAmount(recordNumber(record, 'used', 'sold'))}</span>
-                <strong>₹{formatShiftAmount(recordAmount(record))}</strong>
+                <strong>₹{formatShiftAmount(dutyOilEntryAmount(record))}</strong>
               </li>
             )}</ul>}
         </section>
@@ -2884,6 +2915,7 @@ function ShiftReportReceipt({ report, workerName, workerId, shiftId, shiftDate, 
             {moneyRow('Fuel Sales', report.totals.pumpSales)}
             {moneyRow('Account Credit (already inside fuel sales)', report.totals.tankerAmount)}
             {moneyRow('Oil & Lubricant Sales', report.totals.oilSales)}
+            {moneyRow('Duty Oil Sales', report.totals.dutyOilSales)}
             {moneyRow('Distilled Water Sales', report.totals.waterSales)}
             {moneyRow('TOTAL SALES', report.totals.totalSales, true)}
           </ul>
@@ -2922,6 +2954,7 @@ function ShiftReportReceipt({ report, workerName, workerId, shiftId, shiftDate, 
           <h3>SALES CALCULATION &amp; DAILY CALCULATION SUMMARY</h3>
           <div><span>Total Fuel Sales</span><strong>₹{formatShiftAmount(report.totals.pumpSales)}</strong></div>
           <div><span>Total Oil &amp; Lubricant Sales</span><strong>₹{formatShiftAmount(report.totals.oilSales)}</strong></div>
+          <div><span>Total Duty Oil Sales</span><strong>₹{formatShiftAmount(report.totals.dutyOilSales)}</strong></div>
           <div><span>Total Distilled Water Sales</span><strong>₹{formatShiftAmount(report.totals.waterSales)}</strong></div>
           <div className="receipt-calc-total"><span>TOTAL SALES</span><strong>₹{formatShiftAmount(settlement.totalSales)}</strong></div>
           <div><span>Less: Account Credit</span><strong>- ₹{formatShiftAmount(settlement.totalAccountCredit)}</strong></div>
@@ -3168,6 +3201,7 @@ function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: Active
         totals: finalReport.totals,
         pumpSalesTotal: finalReport.totals.pumpSales,
         oilSalesTotal: finalReport.totals.oilSales,
+        dutyOilSalesTotal: finalReport.totals.dutyOilSales,
         waterSalesTotal: finalReport.totals.waterSales,
         tankerAmountTotal: finalReport.totals.tankerAmount,
         expensesTotal: finalReport.totals.expenses,
