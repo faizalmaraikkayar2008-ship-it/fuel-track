@@ -3,7 +3,7 @@ import type { FormEvent } from 'react'
 import { BrowserRouter, NavLink, Route, Routes, useLocation } from 'react-router-dom'
 import { initializeApp, getApps } from 'firebase/app'
 import {
-  Activity, Bell, Calculator, ChevronRight, Droplets, Eye, EyeOff, Fuel, Gauge, LayoutDashboard,
+  Activity, Bell, Calculator, ChevronRight, Droplets, Eye, EyeOff, Fuel, Gauge, HandCoins, LayoutDashboard,
   Menu as MenuIcon, Pencil, Printer, ShieldCheck, Trash2, Truck, UserRound, Users, WalletCards, Wrench, X
 } from 'lucide-react'
 import {
@@ -11,7 +11,7 @@ import {
   signInWithEmailAndPassword, signOut as signOutFirebase, updatePassword
 } from 'firebase/auth'
 import type { User, UserCredential } from 'firebase/auth'
-import { collection, deleteDoc, doc, getDoc, getDocs, onSnapshot, query, runTransaction, serverTimestamp, setDoc, where, writeBatch } from 'firebase/firestore'
+import { collection, deleteDoc, doc, getDoc, getDocs, onSnapshot, query, runTransaction, serverTimestamp, setDoc, updateDoc, where, writeBatch } from 'firebase/firestore'
 import { getToken } from 'firebase/messaging'
 import MiniaturePetrolBunk from './MiniaturePetrolBunk'
 import {
@@ -46,7 +46,8 @@ const workerNav = [
   ['Home', '/', LayoutDashboard], ['Pump Reading', '/pump-reading', Gauge], ['Account', '/tanker', Truck],
   ['Expenses', '/expenses', WalletCards], ['Duty Payment', '/duty', Wrench], ['Oil Sales', '/oil-sales', Droplets],
   ['Distilled Water Sales', '/water-sales', Droplets], ['Cash Count', '/cash', Calculator],
-  ['Paytm', '/paytm', WalletCards], ['Shift History', '/shift-summary', Activity],
+  ['Paytm', '/paytm', WalletCards], ['Outstanding', '/outstanding', HandCoins],
+  ['Shift History', '/shift-summary', Activity],
 ] as const
 
 const ownerBottomNav = [
@@ -1905,6 +1906,10 @@ function recordAmount(record: FirestoreRecord) {
   return recordNumber(record, 'totalAmount', 'Total Amount', 'Amount', 'amount', 'total', 'Total')
 }
 
+function outstandingEntryAmount(record: FirestoreRecord) {
+  return recordNumber(record, 'amount', 'Amount', 'totalAmount', 'Total Amount')
+}
+
 function dutyOilEntryAmount(record: FirestoreRecord) {
   const savedAmountKeys = ['dutyOilTotal', 'totalAmount', 'Total Amount', 'Amount', 'amount', 'total', 'Total']
   if (savedAmountKeys.some((key) => record[key] !== undefined && record[key] !== null && record[key] !== '')) {
@@ -2123,6 +2128,7 @@ type ShiftReportSnapshot = {
   dutyPayments: FirestoreRecord[]
   cashEntries: FirestoreRecord[]
   paymentRecords: FirestoreRecord[]
+  outstandingEntries: FirestoreRecord[]
   totals: {
     pumpSales: number
     pumpLitres: number
@@ -2132,6 +2138,7 @@ type ShiftReportSnapshot = {
     tankerAmount: number
     expenses: number
     dutyPayments: number
+    outstanding: number
     cashCounted: number
     totalSales: number
     cashCollection: number
@@ -2161,6 +2168,7 @@ function createShiftReport(records: {
   dutyPayments: FirestoreRecord[]
   cashEntries: FirestoreRecord[]
   paymentRecords: FirestoreRecord[]
+  outstandingEntries?: FirestoreRecord[]
 }): ShiftReportSnapshot {
   const sortedCash = [...records.cashEntries].sort((a, b) =>
     timestampValue(b.createdAt ?? b.timestamp) - timestampValue(a.createdAt ?? a.timestamp)
@@ -2174,6 +2182,8 @@ function createShiftReport(records: {
   const waterSales = records.waterSales.reduce((sum, record) => sum + recordAmount(record), 0)
   const expenses = records.expenses.reduce((sum, record) => sum + recordAmount(record), 0)
   const dutyPayments = records.dutyPayments.reduce((sum, record) => sum + recordAmount(record), 0)
+  const outstandingEntries = records.outstandingEntries ?? []
+  const outstanding = outstandingEntries.reduce((sum, record) => sum + outstandingEntryAmount(record), 0)
   const totalSales = rupees(pumpSales + oilSales + dutyOilSales + waterSales)
   const netCollectable = rupees(totalSales - expenses - dutyPayments)
   const paytmCollection = rupees(paymentRecords.reduce((sum, record) => sum + recordNumber(record, 'totalPaytm', 'Total Paytm'), 0))
@@ -2189,6 +2199,7 @@ function createShiftReport(records: {
   return {
     ...records,
     dutyOilEntries: records.dutyOilEntries ?? [],
+    outstandingEntries,
     cashEntries: sortedCash,
     paymentRecords,
     totals: {
@@ -2200,6 +2211,7 @@ function createShiftReport(records: {
       tankerAmount: rupees(records.tankerEntries.reduce((sum, record) => sum + recordAmount(record), 0)),
       expenses: rupees(expenses),
       dutyPayments: rupees(dutyPayments),
+      outstanding: rupees(outstanding),
       cashCounted: latestCash ? rupees(recordAmount(latestCash)) : 0,
       totalSales,
       cashCollection,
@@ -2233,6 +2245,9 @@ function shiftReportFromApproval(approval: FirestoreRecord, workerId?: string): 
   const tankerEntries = workerRows(approval.tankerEntries)
   const expenses = workerRows(approval.expenses)
   const dutyPayments = workerRows(approval.dutyPayments)
+  const outstandingEntries = workerRows(approval.outstandingEntries).filter((record) =>
+    !record.shiftId || record.shiftId === String(approval.shiftId ?? '')
+  )
   const cashEntries = workerRows(approval.cashEntries)
   const approvalShiftId = String(approval.shiftId ?? '')
   const shiftStart = timestampValue(approval.shiftStartTime)
@@ -2243,7 +2258,10 @@ function shiftReportFromApproval(approval: FirestoreRecord, workerId?: string): 
     if (shiftStart && shiftEnd) return recordedAt >= shiftStart && recordedAt <= shiftEnd
     return String(record.date ?? record.Date ?? '') === dateInputValue(shiftStart || shiftEnd || 0)
   })
-  const derived = createShiftReport({ pumpReadings, oilSales, dutyOilEntries, waterSales, tankerEntries, expenses, dutyPayments, cashEntries, paymentRecords })
+  const derived = createShiftReport({
+    pumpReadings, oilSales, dutyOilEntries, waterSales, tankerEntries, expenses, dutyPayments, cashEntries,
+    paymentRecords, outstandingEntries
+  })
   const savedOrDerived = (key: string, fallback: number) =>
     !workerId && Object.prototype.hasOwnProperty.call(storedTotals, key)
       ? recordNumber(storedTotals, key)
@@ -2280,6 +2298,9 @@ function shiftReportFromApproval(approval: FirestoreRecord, workerId?: string): 
   const paytmCollection = paymentRecords.length
     ? derived.totals.paytmCollection
     : savedOrDerived('paytmCollection', derived.totals.paytmCollection)
+  const outstandingTotal = outstandingEntries.length
+    ? derived.totals.outstanding
+    : savedDutyOilOrDerived('outstanding', savedDutyOilOrDerived('outstandingTotal', derived.totals.outstanding))
   const expectedPaytm = paymentRecords.length
     ? derived.totals.expectedPaytm
     : savedOrDerived('expectedPaytm', derived.totals.expectedPaytm)
@@ -2301,6 +2322,7 @@ function shiftReportFromApproval(approval: FirestoreRecord, workerId?: string): 
         : savedOrDerived('tankerAmount', savedOrDerived('tankerAmountTotal', derived.totals.tankerAmount)),
       expenses: expensesTotal,
       dutyPayments: dutyPaymentsTotal,
+      outstanding: outstandingTotal,
       cashCounted,
       totalSales,
       cashCollection: cashCounted,
@@ -2364,11 +2386,13 @@ function shiftSettlement(report: ShiftReportSnapshot) {
     : report.totals.paytmCollection
   const totalExpenses = rupees(report.totals.expenses)
   const totalDutyPayment = rupees(report.totals.dutyPayments)
+  const totalOutstanding = rupees(report.totals.outstanding)
   const totalSales = rupees(totalFuelSales + totalOilSales + totalDutyOilSales + totalWaterSales)
-  const finalNetSales = rupees(
+  const netSales = rupees(
     totalSales -
     (totalAccountCredit + totalPaytm + totalExpenses + totalDutyPayment)
   )
+  const finalNetSales = rupees(netSales - totalOutstanding)
   const paytmCollected = totalPaytm
   const collected = rupees(report.totals.cashCollection + paytmCollected)
   const difference = rupees(collected - finalNetSales)
@@ -2376,6 +2400,8 @@ function shiftSettlement(report: ShiftReportSnapshot) {
     totalFuelSales,
     totalSales,
     totalAccountCredit,
+    netSales,
+    totalOutstanding,
     finalNetSales,
     totalPaytm,
     totalExpenses,
@@ -2597,7 +2623,10 @@ async function saveShiftHistoryEdit(
     where('workerId', '==', worker.workerId)
   ))
   if (approvalSnapshots.empty) throw new Error('The saved shift approval could not be found for this worker.')
-  const report = createShiftReport(prepared)
+  const outstandingEntries = reportRows(approval.outstandingEntries).filter((record) =>
+    record.shiftId === shiftId && record.workerId === worker.workerId
+  )
+  const report = createShiftReport({ ...prepared, outstandingEntries })
   const approvalData = {
     pumpReadings: prepared.pumpReadings,
     oilSales: prepared.oilSales,
@@ -2608,6 +2637,7 @@ async function saveShiftHistoryEdit(
     dutyPayments: prepared.dutyPayments,
     cashEntries: prepared.cashEntries,
     paymentRecords: prepared.paymentRecords,
+    outstandingEntries,
     totals: report.totals,
     pumpSalesTotal: report.totals.pumpSales,
     oilSalesTotal: report.totals.oilSales,
@@ -2616,6 +2646,7 @@ async function saveShiftHistoryEdit(
     tankerAmountTotal: report.totals.tankerAmount,
     expensesTotal: report.totals.expenses,
     dutyPaymentsTotal: report.totals.dutyPayments,
+    outstandingTotal: report.totals.outstanding,
     cashCounted: report.totals.cashCounted,
     totalSales: report.totals.totalSales,
     cashCollection: report.totals.cashCollection,
@@ -2785,6 +2816,14 @@ async function exportShiftPdf(report: ShiftReportSnapshot, details: {
   write(`Less: Total Paytm | - INR ${formatShiftAmount(settlement.totalPaytm)}`)
   write(`Less: Expenses | - INR ${formatShiftAmount(settlement.totalExpenses)}`)
   write(`Less: Duty Payment | - INR ${formatShiftAmount(settlement.totalDutyPayment)}`)
+  write('OUTSTANDING', true)
+  if (report.outstandingEntries.length === 0) write('No outstanding entries')
+  report.outstandingEntries.forEach((record) =>
+    write(`Outstanding Amount | INR ${formatShiftAmount(outstandingEntryAmount(record))}`)
+  )
+  write(`Total Outstanding | INR ${formatShiftAmount(settlement.totalOutstanding)}`, true)
+  write(`NET SALES | INR ${formatShiftAmount(settlement.netSales)}`)
+  write(`Less: Outstanding: | - INR ${formatShiftAmount(settlement.totalOutstanding)}`)
   write(`FINAL NET SALES | INR ${formatShiftAmount(settlement.finalNetSales)}`, true)
   pdf.save(`FuelTrack-shift-${details.shiftId}.pdf`)
 }
@@ -2901,6 +2940,18 @@ function ShiftReportReceipt({ report, workerName, workerId, shiftId, shiftDate, 
           </ul>
         </section>
 
+        <h3 className="receipt-group-heading">OUTSTANDING</h3>
+        <section className="receipt-section">
+          <h3>OUTSTANDING CARD</h3>
+          {report.outstandingEntries.length === 0 ? <p className="receipt-empty">No outstanding entries</p> :
+            <ul className="receipt-item-list">{report.outstandingEntries.map((record, index) =>
+              <li key={record.id || `outstanding-${index}`}>
+              <span>Outstanding Amount</span><strong>₹{formatShiftAmount(outstandingEntryAmount(record))}</strong>
+              </li>
+            )}</ul>}
+          <div className="receipt-subtotal"><span>Total Outstanding</span><strong>₹{formatShiftAmount(settlement.totalOutstanding)}</strong></div>
+        </section>
+
         <h3 className="receipt-group-heading">SECTION 5 · FINAL FUEL SALES SUMMARY &amp; TOTAL SALES</h3>
         <section className="receipt-section">
           <h3>FINAL FUEL SALES SUMMARY CARD</h3>
@@ -2961,6 +3012,8 @@ function ShiftReportReceipt({ report, workerName, workerId, shiftId, shiftDate, 
           <div><span>Less: Total Paytm</span><strong>- ₹{formatShiftAmount(settlement.totalPaytm)}</strong></div>
           <div><span>Less: Expenses</span><strong>- ₹{formatShiftAmount(settlement.totalExpenses)}</strong></div>
           <div><span>Less: Duty Payment</span><strong>- ₹{formatShiftAmount(settlement.totalDutyPayment)}</strong></div>
+          <div><span>NET SALES</span><strong>₹{formatShiftAmount(settlement.netSales)}</strong></div>
+          <div><span>Less: Outstanding:</span><strong>- ₹{formatShiftAmount(settlement.totalOutstanding)}</strong></div>
           <div className="receipt-final-net"><span>FINAL NET SALES</span><strong>₹{formatShiftAmount(settlement.finalNetSales)}</strong></div>
         </section>
       </div>
@@ -2974,7 +3027,8 @@ async function deleteShiftHistoryRecord(shiftId: string, workerId?: string) {
   if (!shiftId) throw new Error('This history record has no linked shift ID and cannot be safely deleted.')
   const shiftEntries = [
     'pump_readings', 'tanker_entries', 'expenses', 'duty_payments',
-    'oil_sales', 'duty_oil_entries', 'distilled_water_sales', 'cash_entries', 'worker_payments', 'shift_approvals'
+    'oil_sales', 'duty_oil_entries', 'distilled_water_sales', 'cash_entries', 'worker_payments',
+    'outstanding_entries', 'shift_approvals'
   ]
   const snapshots = await Promise.all(shiftEntries.map((name) =>
     getDocs(query(
@@ -3036,16 +3090,19 @@ function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: Active
       ['expenses', 'expenses'],
       ['dutyPayments', 'duty_payments'],
       ['cashEntries', 'cash_entries'],
-      ['paymentRecords', 'worker_payments']
+      ['paymentRecords', 'worker_payments'],
+      ['outstandingEntries', 'outstanding_entries']
     ] as const
     const entries = await Promise.all(collections.map(async ([key, collectionName]) => {
       const rows = await listRecords(
         collectionName,
         workerFilter,
-        key === 'tankerEntries' || key === 'dutyOilEntries' ? currentShift.id : undefined
+        key === 'tankerEntries' || key === 'dutyOilEntries' || key === 'outstandingEntries'
+          ? currentShift.id
+          : undefined
       )
       return [key, rows.filter((record) => {
-        if (key === 'tankerEntries' || key === 'dutyOilEntries') {
+        if (key === 'tankerEntries' || key === 'dutyOilEntries' || key === 'outstandingEntries') {
           return record.shiftId === currentShift.id && record.workerId === activeWorker?.workerId
         }
         const recordedAt = timestampValue(record.createdAt ?? record.timestamp)
@@ -3088,7 +3145,8 @@ function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: Active
     let refreshTimer: ReturnType<typeof setTimeout> | null = null
     const collections = role === 'WORKER'
       ? ['shifts', 'shift_approvals', 'pump_readings', 'oil_sales', 'distilled_water_sales',
-        'duty_oil_entries', 'tanker_entries', 'expenses', 'duty_payments', 'cash_entries', 'worker_payments'] as const
+        'duty_oil_entries', 'tanker_entries', 'expenses', 'duty_payments', 'cash_entries', 'worker_payments',
+        'outstanding_entries'] as const
       : ['shift_approvals'] as const
     const unsubscribe = collections.map((collectionName) =>
       subscribeRecords(collectionName, () => {
@@ -3197,6 +3255,7 @@ function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: Active
         dutyPayments: finalReport.dutyPayments,
         cashEntries: finalReport.cashEntries,
         paymentRecords,
+        outstandingEntries: finalReport.outstandingEntries,
         shiftStatus: 'Pending',
         totals: finalReport.totals,
         pumpSalesTotal: finalReport.totals.pumpSales,
@@ -3206,6 +3265,7 @@ function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: Active
         tankerAmountTotal: finalReport.totals.tankerAmount,
         expensesTotal: finalReport.totals.expenses,
         dutyPaymentsTotal: finalReport.totals.dutyPayments,
+        outstandingTotal: finalReport.totals.outstanding,
         cashCounted: finalReport.totals.cashCounted,
         totalSales: finalReport.totals.totalSales,
         cashCollection: finalReport.totals.cashCollection,
@@ -3283,6 +3343,7 @@ function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: Active
         dutyPayments: finalReport.dutyPayments,
         cashEntries: finalReport.cashEntries,
         paymentRecords: finalReport.paymentRecords,
+        outstandingEntries: finalReport.outstandingEntries,
         submittedAt: new Date(),
         totals: finalReport.totals
       }, ...previous])
@@ -3332,9 +3393,13 @@ function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: Active
           history.length === 0 ? <div className="empty compact-empty">No past shifts submitted.</div> :
           <div className="approval-list">{history.map((shift) => {
             const isEditing = role === 'WORKER' && editingHistoryId === shift.id && editDraft !== null
+            const savedReport = shiftReportFromApproval(shift, role === 'WORKER' ? activeWorker?.workerId : undefined)
             const report = isEditing && editDraft
-              ? createShiftReport(prepareShiftEditDraft(editDraft))
-              : shiftReportFromApproval(shift, role === 'WORKER' ? activeWorker?.workerId : undefined)
+              ? createShiftReport({
+                ...prepareShiftEditDraft(editDraft),
+                outstandingEntries: savedReport.outstandingEntries
+              })
+              : savedReport
             const settlement = shiftSettlement(report)
             const updateDraftRecord = (
               collectionName: keyof ShiftEditDraft,
@@ -3354,6 +3419,8 @@ function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: Active
               </div>
               <div className="history-summary-grid">
                 <div><span>Gross Sales</span><strong>₹{formatShiftAmount(report.totals.totalSales)}</strong></div>
+                <div><span>Net Sales</span><strong>₹{formatShiftAmount(settlement.netSales)}</strong></div>
+                <div><span>Total Outstanding</span><strong>₹{formatShiftAmount(settlement.totalOutstanding)}</strong></div>
                 <div><span>Final Net Sales</span><strong>₹{formatShiftAmount(settlement.finalNetSales)}</strong></div>
                 <div><span>Cash Collection</span><strong>₹{formatShiftAmount(report.totals.cashCollection)}</strong></div>
                 <div><span>Paytm Collection</span><strong>₹{formatShiftAmount(settlement.paytmCollected)}</strong></div>
@@ -4519,6 +4586,179 @@ function TankerEntry({ role, activeWorker }: { role: Role; activeWorker: ActiveW
   )
 }
 
+function WorkerOutstanding({ activeWorker }: { activeWorker: ActiveWorker | null }) {
+  const [amountValue, setAmountValue] = useState('')
+  const [editingEntry, setEditingEntry] = useState<FirestoreRecord | null>(null)
+  const [entries, setEntries] = useState<FirestoreRecord[]>([])
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const [success, setSuccess] = useState('')
+  const { shift: activeShift, loading: shiftLoading, error: shiftError } = useCurrentWorkerShift(activeWorker)
+  const totalOutstanding = rupees(entries.reduce((sum, record) => sum + outstandingEntryAmount(record), 0))
+
+  const fetchEntries = useCallback(async () => {
+    if (!activeWorker) throw new Error('The approved worker session is unavailable')
+    if (!activeShift || activeShift.status !== 'In Progress') return []
+    const records = await listRecords('outstanding_entries', workerRecordFilter(activeWorker), activeShift.id)
+    return records.filter((record) =>
+      record.shiftId === activeShift.id && record.workerId === activeWorker.workerId
+    ).sort((a, b) => timestampValue(b.createdAt ?? b.timestamp) - timestampValue(a.createdAt ?? a.timestamp))
+  }, [activeShift, activeWorker])
+
+  useEffect(() => {
+    let active = true
+    setEntries([])
+    setEditingEntry(null)
+    setAmountValue('')
+    setLoading(true)
+    setError('')
+    if (!activeWorker || !activeShift || activeShift.status !== 'In Progress') {
+      setLoading(false)
+      return () => { active = false }
+    }
+
+    void fetchEntries().then((records) => {
+      if (active) setEntries(records)
+    }).catch((loadError: unknown) => {
+      if (active) setError(errorMessage(loadError))
+    }).finally(() => {
+      if (active) setLoading(false)
+    })
+
+    let unsubscribe: (() => void) | null = null
+    try {
+      unsubscribe = subscribeRecords('outstanding_entries', (records) => {
+        if (active) setEntries(records.filter((record) =>
+          record.shiftId === activeShift.id && record.workerId === activeWorker.workerId
+        ).sort((a, b) => timestampValue(b.createdAt ?? b.timestamp) - timestampValue(a.createdAt ?? a.timestamp)))
+      }, (subscriptionError) => {
+        if (active) setError(errorMessage(subscriptionError))
+      }, workerRecordFilter(activeWorker))
+    } catch (subscriptionError: unknown) {
+      setError(errorMessage(subscriptionError))
+    }
+    return () => {
+      active = false
+      unsubscribe?.()
+    }
+  }, [activeShift, activeWorker, fetchEntries])
+
+  const saveEntry = async (event: FormEvent) => {
+    event.preventDefault()
+    setError('')
+    setSuccess('')
+    setSaving(true)
+    try {
+      if (!db) throw new Error('Firebase is not configured')
+      if (!activeWorker) throw new Error('The approved worker session is unavailable')
+      if (!activeShift || activeShift.status !== 'In Progress') {
+        throw new Error('Start a new shift before adding outstanding entries')
+      }
+      if (!amountValue.trim()) throw new Error('Outstanding Amount is required')
+      const amount = Number(amountValue)
+      if (!Number.isFinite(amount) || amount < 0) throw new Error('Enter a valid outstanding amount')
+      if (editingEntry && (editingEntry.shiftId !== activeShift.id || editingEntry.workerId !== activeWorker.workerId)) {
+        throw new Error('This outstanding entry does not belong to the active worker shift')
+      }
+      const values = {
+        amount: rupees(amount),
+        shiftId: activeShift.id,
+        ...activeWorkerIdentity('WORKER', activeWorker),
+        timestamp: serverTimestamp()
+      }
+      if (editingEntry) {
+        await updateDoc(doc(db, 'outstanding_entries', editingEntry.id), {
+          ...values,
+          updatedAt: serverTimestamp()
+        })
+      } else {
+        await createRecord('outstanding_entries', values)
+      }
+      setEditingEntry(null)
+      setAmountValue('')
+      setEntries(await fetchEntries())
+      setSuccess(editingEntry ? 'Outstanding entry updated successfully.' : 'Outstanding entry saved successfully.')
+    } catch (saveError: unknown) {
+      setError(errorMessage(saveError))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const deleteEntry = async (record: FirestoreRecord) => {
+    if (!window.confirm(`Delete this outstanding entry of ₹${formatShiftAmount(outstandingEntryAmount(record))}?`)) return
+    setError('')
+    setSuccess('')
+    setSaving(true)
+    try {
+      if (!db) throw new Error('Firebase is not configured')
+      if (!activeShift || activeShift.status !== 'In Progress'
+        || record.shiftId !== activeShift.id || record.workerId !== activeWorker?.workerId) {
+        throw new Error('This outstanding entry does not belong to the active worker shift')
+      }
+      await deleteDoc(doc(db, 'outstanding_entries', record.id))
+      if (editingEntry?.id === record.id) {
+        setEditingEntry(null)
+        setAmountValue('')
+      }
+      setEntries(await fetchEntries())
+      setSuccess('Outstanding entry deleted.')
+    } catch (deleteError: unknown) {
+      setError(errorMessage(deleteError))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <section className="page">
+      <div className="page-head"><div><p className="eyebrow">WORKER SHIFT</p><h1>Outstanding</h1></div></div>
+      {shiftError && <div className="error">{shiftError}</div>}
+      {error && <div className="error">{error}</div>}
+      {success && <div className="success">{success}</div>}
+      <section className="panel">
+        <h2>Total Outstanding</h2>
+        <div className="grand-total compact-total"><span>Active shift total</span><strong>₹{formatShiftAmount(totalOutstanding)}</strong></div>
+      </section>
+      <form className="form-card" onSubmit={(event) => { void saveEntry(event) }}>
+        <label>Outstanding Amount (₹)
+          <input type="number" min="0" step="0.01" required value={amountValue}
+            onChange={(event) => setAmountValue(event.target.value)} placeholder="Enter amount" />
+        </label>
+        {!activeShift && !shiftLoading && <p className="muted">Start a new shift to add outstanding entries.</p>}
+        <div className="form-actions">
+          {editingEntry && <button type="button" className="secondary" disabled={saving} onClick={() => {
+            setEditingEntry(null)
+            setAmountValue('')
+          }}>Cancel</button>}
+          <button className="primary" disabled={saving || loading || shiftLoading || !activeShift || !amountValue.trim()}>
+            {saving ? 'Saving…' : editingEntry ? 'Update' : 'Save'}
+          </button>
+        </div>
+      </form>
+      <section className="panel">
+        <h2>Current Shift Outstanding Entries</h2>
+        {loading || shiftLoading ? <div className="empty compact-empty"><div className="spinner" />Loading entries…</div> :
+          entries.length === 0 ? <div className="empty compact-empty">No outstanding entries saved for this shift.</div> :
+          <div className="record-list">{entries.map((record) => <article className="record" key={record.id}>
+            <div><small>Outstanding Amount</small><strong>₹{formatShiftAmount(outstandingEntryAmount(record))}</strong></div>
+            <div className="record-actions">
+              <button type="button" className="secondary compact" disabled={saving} onClick={() => {
+                setEditingEntry(record)
+                setAmountValue(String(outstandingEntryAmount(record)))
+                setError('')
+                setSuccess('')
+              }}><Pencil size={16} /> Edit</button>
+              <button type="button" className="secondary compact danger-action" disabled={saving}
+                onClick={() => { void deleteEntry(record) }}><Trash2 size={16} /> Delete</button>
+            </div>
+          </article>)}</div>}
+      </section>
+    </section>
+  )
+}
+
 function WorkerPayment({ activeWorker }: { activeWorker: ActiveWorker | null }) {
   const [nightPaytm, setNightPaytm] = useState(0)
   const [dutyPaytm, setDutyPaytm] = useState(0)
@@ -5089,6 +5329,7 @@ function AppShell({ role, activeWorker, onExit, onLogout, sessionError }: {
           <Route path="/cash" element={<Cash role={role} activeWorker={activeWorker} />} />
           <Route path="/paytm" element={<WorkerPayment activeWorker={activeWorker} />} />
           <Route path="/payment" element={<WorkerPayment activeWorker={activeWorker} />} />
+          <Route path="/outstanding" element={<WorkerOutstanding activeWorker={activeWorker} />} />
           <Route path="/shift-summary" element={<ShiftSummary role={role} activeWorker={activeWorker} />} />
         </Routes>
       </main>
