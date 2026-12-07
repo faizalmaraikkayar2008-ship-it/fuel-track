@@ -86,7 +86,7 @@ export default async function notifyOwner(req, res) {
     const body = requestBody(req)
     const shiftId = typeof body.shiftId === 'string' ? body.shiftId.trim() : ''
     const shiftDate = typeof body.shiftDate === 'string' ? body.shiftDate : ''
-    if (!shiftId || !shiftDate) throw new HttpError(400, 'A shift ID and date are required')
+    if (!shiftId) throw new HttpError(400, 'A shift ID is required')
 
     const [userSnapshot, deviceSnapshot] = await Promise.all([
       firestore.doc(`users/${decodedToken.uid}`).get(),
@@ -136,9 +136,9 @@ export default async function notifyOwner(req, res) {
       - amount(approval.dutyPaymentsTotal ?? totals.dutyPayments, 'duty payment')
     const finalNetSales = calculatedNetSales - amount(approval.outstandingTotal ?? totals.outstanding, 'outstanding')
     const workerName = String(user.workerName || shift.workerName || 'Worker')
-    const netSales = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 }).format(finalNetSales)
+    const netSales = String(finalNetSales || body.netSales || '0')
     const title = 'FuelTrack – Shift Completed'
-    const messageBody = `${workerName || 'Worker'} completed shift & submitted report. Net Sales: ₹${netSales || '0'}`
+    const messageBody = `${workerName || 'Worker'} completed shift (${shiftDate || 'Today'}). Net Sales: ₹${netSales}`
 
     claimId = randomUUID()
     const claimed = await firestore.runTransaction(async (transaction) => {
@@ -165,54 +165,26 @@ export default async function notifyOwner(req, res) {
       let failureCount = 0
       for (let offset = 0; offset < ownerTokens.length; offset += 500) {
         const tokenBatch = ownerTokens.slice(offset, offset + 500)
-        const response = await getMessaging(app).sendEachForMulticast({
+        const message = {
           tokens: tokenBatch.map((tokenDocument) => tokenDocument.data().token),
-          notification: {
+          data: {
             title,
-            body: messageBody
+            body: messageBody,
+            workerName: String(workerName || ''),
+            netSales,
+            url: '/'
           },
           android: {
-            priority: 'high',
-            notification: {
-              title,
-              body: messageBody,
-              sound: 'default',
-              defaultSound: true,
-              visibility: 'public',
-              priority: 'max',
-              icon: '/logo-192.png'
-            }
+            priority: 'high'
           },
           webpush: {
             headers: {
               Urgency: 'high',
               TTL: '86400'
-            },
-            notification: {
-              title,
-              body: messageBody,
-              icon: '/logo-192.png',
-              badge: '/logo-192.png',
-              tag: 'fueltrack-shift-submitted',
-              renotify: true,
-              requireInteraction: true,
-              silent: false
-            },
-            fcmOptions: {
-              link: '/'
             }
-          },
-          data: {
-            title,
-            body: messageBody,
-            workerName,
-            netSales: String(netSales || '0'),
-            url: '/',
-            shiftId: String(shiftId),
-            shiftDate: String(shiftDate),
-            clickAction: '/'
           }
-        })
+        }
+        const response = await getMessaging(app).sendEachForMulticast(message)
         successCount += response.successCount
         failureCount += response.failureCount
         const expiredTokens = tokenBatch.filter((tokenDocument, index) => {

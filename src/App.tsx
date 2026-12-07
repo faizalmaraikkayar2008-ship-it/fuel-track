@@ -3023,12 +3023,23 @@ async function deleteShiftHistoryRecord(shiftId: string, workerId?: string) {
   await deleteDoc(doc(firestore, 'shifts', shiftId))
 }
 
+function deduplicateShiftHistory(records: FirestoreRecord[]) {
+  const seenShiftIds = new Set<string>()
+  return records.filter((record) => {
+    const shiftId = typeof record.shiftId === 'string' && record.shiftId ? record.shiftId : record.id
+    if (seenShiftIds.has(shiftId)) return false
+    seenShiftIds.add(shiftId)
+    return true
+  })
+}
+
 function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: ActiveWorker | null }) {
   const [activeShift, setActiveShift] = useState<FirestoreRecord | null>(null)
   const [report, setReport] = useState<ShiftReportSnapshot | null>(null)
   const [history, setHistory] = useState<FirestoreRecord[]>([])
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
+  const isSubmittingRef = useRef(false)
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
   const [expandedHistoryId, setExpandedHistoryId] = useState('')
@@ -3051,9 +3062,9 @@ function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: Active
         .filter((shift) => shift.status === 'In Progress')
         .sort((a, b) => timestampValue(b.startTime ?? b.createdAt) - timestampValue(a.startTime ?? a.createdAt))[0] ?? null
       : null
-    const orderedHistory = approvals.sort((a, b) =>
+    const orderedHistory = deduplicateShiftHistory(approvals.sort((a, b) =>
       timestampValue(b.submittedAt ?? b.createdAt) - timestampValue(a.submittedAt ?? a.createdAt)
-    )
+    ))
     if (!currentShift) return { currentShift, report: null, history: orderedHistory }
 
     const shiftStart = timestampValue(currentShift.startTime ?? currentShift.createdAt)
@@ -3195,7 +3206,8 @@ function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: Active
   }
 
   const submitForApproval = async () => {
-    if (!activeShift || !report || !activeWorker) return
+    if (isSubmittingRef.current || !activeShift || !report || !activeWorker) return
+    isSubmittingRef.current = true
     setSaving(true)
     setError('')
     setSuccess('')
@@ -3301,7 +3313,7 @@ function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: Active
       if (postSubmitWarnings.length > 0) setError(postSubmitWarnings.join(' '))
       setActiveShift(null)
       setReport(null)
-      setHistory((previous) => [{
+      setHistory((previous) => deduplicateShiftHistory([{
         id: approvalRef.id,
         shiftId: activeShift.id,
         workerName: activeWorker.name,
@@ -3321,12 +3333,13 @@ function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: Active
         outstandingEntries: finalReport.outstandingEntries,
         submittedAt: new Date(),
         totals: finalReport.totals
-      }, ...previous])
+      }, ...previous]))
       setExpandedHistoryId(approvalRef.id)
       setSuccess('Shift submitted to the owner for approval.')
     } catch (e: unknown) {
       setError(errorMessage(e))
     } finally {
+      isSubmittingRef.current = false
       setSaving(false)
     }
   }
@@ -3748,7 +3761,7 @@ function Dashboard({ role, activeWorker }: { role: Role; activeWorker: ActiveWor
         token,
         updatedAt: serverTimestamp(),
         role: 'OWNER'
-      })
+      }, { merge: true })
       setPushEnabled(true)
       setPushError('')
     } catch (pushRegistrationError: unknown) {

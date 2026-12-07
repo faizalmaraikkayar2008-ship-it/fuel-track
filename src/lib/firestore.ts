@@ -24,7 +24,7 @@ export async function listRecords(collectionName: string, worker?: { workerId: s
         ? query(ref, where('shiftId', '==', shiftId))
         : ref
   const snapshot = await getDocs(recordsQuery)
-  return snapshot.docs.map((item) => ({ id: item.id, ...item.data() })) as FirestoreRecord[]
+  return snapshot.docs.map((item) => ({ ...item.data(), id: item.id })) as FirestoreRecord[]
 }
 
 export function subscribeRecords(
@@ -42,6 +42,6 @@ export function subscribeRecords(
     )
     : ref
   return onSnapshot(recordsQuery, (snapshot) => {
-    onRecords(snapshot.docs.map((item) => ({ id: item.id, ...item.data() })) as FirestoreRecord[])
+    onRecords(snapshot.docs.map((item) => ({ ...item.data(), id: item.id })) as FirestoreRecord[])
   }, onError)
 }
