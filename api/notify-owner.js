@@ -17,7 +17,21 @@ function getAdminApp() {
 
   const serviceAccountJson = process.env.FIREBASE_SERVICE_ACCOUNT
   if (!serviceAccountJson) throw new Error('FIREBASE_SERVICE_ACCOUNT is not configured')
-  return initializeApp({ credential: cert(JSON.parse(serviceAccountJson)) })
+  let serviceAccount
+  try {
+    const trimmedJson = serviceAccountJson.trim()
+    const quote = trimmedJson[0]
+    const unwrappedJson = (quote === '"' || quote === "'") && trimmedJson.endsWith(quote)
+      ? trimmedJson.slice(1, -1)
+      : trimmedJson
+    serviceAccount = JSON.parse(unwrappedJson)
+  } catch {
+    throw new Error('FIREBASE_SERVICE_ACCOUNT must contain valid JSON')
+  }
+  if (typeof serviceAccount.private_key === 'string') {
+    serviceAccount.private_key = serviceAccount.private_key.replace(/\\n/g, '\n')
+  }
+  return initializeApp({ credential: cert(serviceAccount) })
 }
 
 function amount(value, fieldName) {
@@ -115,15 +129,16 @@ export default async function notifyOwner(req, res) {
     if (ownerTokens.length === 0) throw new HttpError(409, 'No owner push-notification devices are registered')
 
     const totals = approval.totals ?? {}
-    const netSales = amount(approval.totalSales ?? totals.totalSales, 'sales')
+    const calculatedNetSales = amount(approval.totalSales ?? totals.totalSales, 'sales')
       - amount(approval.tankerAmountTotal ?? totals.tankerAmount, 'account credit')
+      - amount(approval.paytmCollection ?? totals.paytmCollection, 'Paytm')
       - amount(approval.expensesTotal ?? totals.expenses, 'expenses')
       - amount(approval.dutyPaymentsTotal ?? totals.dutyPayments, 'duty payment')
+    const finalNetSales = calculatedNetSales - amount(approval.outstandingTotal ?? totals.outstanding, 'outstanding')
     const workerName = String(user.workerName || shift.workerName || 'Worker')
-    const formattedSales = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 }).format(netSales)
+    const netSales = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 }).format(finalNetSales)
     const title = 'FuelTrack – Shift Completed'
-    const messageBody = `${workerName} completed their shift. Net Sales: ₹${formattedSales}`
-    const notificationTag = `fueltrack-shift-${shiftId}`
+    const messageBody = `${workerName || 'Worker'} completed shift & submitted report. Net Sales: ₹${netSales || '0'}`
 
     claimId = randomUUID()
     const claimed = await firestore.runTransaction(async (transaction) => {
@@ -152,28 +167,50 @@ export default async function notifyOwner(req, res) {
         const tokenBatch = ownerTokens.slice(offset, offset + 500)
         const response = await getMessaging(app).sendEachForMulticast({
           tokens: tokenBatch.map((tokenDocument) => tokenDocument.data().token),
-          notification: { title: String(title), body: String(messageBody) },
-          data: {
-            title: String(title),
-            body: String(messageBody),
-            icon: String('/logo-192.png'),
-            clickAction: String('/'),
-            shiftId: String(shiftId),
-            shiftDate: String(shiftDate)
+          notification: {
+            title,
+            body: messageBody
+          },
+          android: {
+            priority: 'high',
+            notification: {
+              title,
+              body: messageBody,
+              sound: 'default',
+              defaultSound: true,
+              visibility: 'public',
+              priority: 'max',
+              icon: '/logo-192.png'
+            }
           },
           webpush: {
-            headers: { Urgency: 'high' },
+            headers: {
+              Urgency: 'high',
+              TTL: '86400'
+            },
             notification: {
-              title: String(title),
-              body: String(messageBody),
+              title,
+              body: messageBody,
               icon: '/logo-192.png',
               badge: '/logo-192.png',
-              tag: notificationTag,
-              vibrate: [200, 100, 200],
+              tag: 'fueltrack-shift-submitted',
+              renotify: true,
               requireInteraction: true,
-              silent: false,
-              data: { url: '/', shiftId, shiftDate }
+              silent: false
+            },
+            fcmOptions: {
+              link: '/'
             }
+          },
+          data: {
+            title,
+            body: messageBody,
+            workerName,
+            netSales: String(netSales || '0'),
+            url: '/',
+            shiftId: String(shiftId),
+            shiftDate: String(shiftDate),
+            clickAction: '/'
           }
         })
         successCount += response.successCount
@@ -204,10 +241,11 @@ export default async function notifyOwner(req, res) {
       throw sendError
     }
   } catch (error) {
-    const status = error instanceof HttpError ? error.status : 500
-    if (status === 500) console.error('Owner push notification failed:', error)
+    const status = error instanceof HttpError && error.status < 500 ? error.status : 200
+    if (status === 200) console.error('Owner push notification failed:', error)
     return res.status(status).json({
-      error: status === 500 ? 'Unable to send the owner notification' : error.message
+      success: false,
+      error: error instanceof HttpError ? error.message : 'Unable to send the owner notification'
     })
   }
 }

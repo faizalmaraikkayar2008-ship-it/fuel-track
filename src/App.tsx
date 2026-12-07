@@ -64,29 +64,6 @@ function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : 'Something went wrong. Please try again.'
 }
 
-function playShiftNotificationSound() {
-  try {
-    const audioContext = new AudioContext()
-    const oscillator = audioContext.createOscillator()
-    const gain = audioContext.createGain()
-    oscillator.frequency.value = 880
-    gain.gain.setValueAtTime(0.16, audioContext.currentTime)
-    gain.gain.exponentialRampToValueAtTime(0.001, audioContext.currentTime + 0.3)
-    oscillator.connect(gain)
-    gain.connect(audioContext.destination)
-    oscillator.onended = () => { void audioContext.close() }
-    void audioContext.resume().then(() => {
-      oscillator.start()
-      oscillator.stop(audioContext.currentTime + 0.3)
-    }).catch((error: unknown) => {
-      console.error('Shift notification sound could not be played:', error)
-      void audioContext.close()
-    })
-  } catch (error: unknown) {
-    console.error('Shift notification sound could not be played:', error)
-  }
-}
-
 function ownerLoginEmail(mobile: string, countryCode: string) {
   const phoneDigits = `${countryCode}${mobile}`.replace(/\D/g, '')
   return `${phoneDigits}@fueltrack.app`
@@ -3287,7 +3264,6 @@ function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: Active
         updatedAt: submittedAt
       })
       await batch.commit()
-      let ownerPushError = ''
       try {
         const currentUser = auth?.currentUser
         if (!currentUser) throw new Error('The signed-in worker session is unavailable')
@@ -3305,9 +3281,9 @@ function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: Active
             shiftDate: recordDateLabel(activeShift, 'startTime', 'createdAt')
           })
         })
-        if (!response.ok) throw new Error(`Owner notification request failed (HTTP ${response.status})`)
+        if (!response.ok) console.error(`Owner notification request failed (HTTP ${response.status})`)
       } catch (notificationError: unknown) {
-        ownerPushError = `Shift submitted successfully, but the owner notification could not be sent: ${errorMessage(notificationError)}`
+        console.error('Owner notification request failed:', notificationError)
       }
       const draftCleanupError = removePumpDraft(activeWorker.workerId, activeShift.id)
       const paytmDraftCleanupError = removePaytmDraft(activeWorker.workerId)
@@ -3320,8 +3296,7 @@ function ShiftSummary({ role, activeWorker }: { role: Role; activeWorker: Active
       const postSubmitWarnings = [
         draftCleanupError && `Shift submitted successfully, but the local pump draft could not be cleared: ${draftCleanupError}`,
         paytmDraftCleanupError && `Shift submitted successfully, but the local Paytm draft could not be cleared: ${paytmDraftCleanupError}`,
-        dutyOilDraftCleanupError && `Shift submitted successfully, but the local Duty Oil draft could not be cleared: ${dutyOilDraftCleanupError}`,
-        ownerPushError
+        dutyOilDraftCleanupError && `Shift submitted successfully, but the local Duty Oil draft could not be cleared: ${dutyOilDraftCleanupError}`
       ].filter(Boolean)
       if (postSubmitWarnings.length > 0) setError(postSubmitWarnings.join(' '))
       setActiveShift(null)
@@ -3848,7 +3823,6 @@ function Dashboard({ role, activeWorker }: { role: Role; activeWorker: ActiveWor
       const shift = latest.doc.data()
       const workerName = String(shift.workerName ?? shift.workerId ?? 'A worker')
       setShiftNotification({ id: latest.doc.id, workerName })
-      playShiftNotificationSound()
     }, (snapshotError) => {
       if (active) setError(errorMessage(snapshotError))
     })

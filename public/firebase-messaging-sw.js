@@ -24,19 +24,22 @@ onBackgroundMessage(messaging, async (payload) => {
   const data = payload.data ?? {}
   const notification = payload.notification ?? {}
   const title = String(data.title || notification.title || 'FuelTrack – Shift Completed')
-  const body = String(data.body || notification.body || 'A worker completed their shift.')
-  const url = String(data.clickAction || '/')
-  const tag = data.shiftId ? `fueltrack-shift-${data.shiftId}` : undefined
+  const workerName = String(data.workerName || '')
+  const netSales = String(data.netSales || '0')
+  const body = String(data.body || notification.body
+    || `${workerName || 'Worker'} completed shift & submitted report. Net Sales: ₹${netSales}`)
+  const url = String(data.url || data.clickAction || '/')
+  const tag = data.shiftId ? `fueltrack-shift-${data.shiftId}` : notification.tag
   const displayedNotifications = await self.registration.getNotifications()
   const matchingTag = displayedNotifications.find((item) => tag && item.tag === tag)
   if (matchingTag?.title === title && matchingTag.body === body) return
   if (matchingTag) matchingTag.close()
-  if (displayedNotifications.some((item) => item.title === title && item.body === body)) return
   return self.registration.showNotification(title, {
     body,
     icon: data.icon || notification.icon || '/logo-192.png',
-    badge: data.badge || '/logo-192.png',
+    badge: notification.badge || '/logo-192.png',
     vibrate: [200, 100, 200],
+    renotify: true,
     requireInteraction: true,
     silent: false,
     tag,
